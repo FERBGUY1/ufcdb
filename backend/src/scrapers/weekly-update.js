@@ -169,7 +169,7 @@ async function main() {
   const after = SINCE || latest[0].date;
   const todo = listing.filter(e => e.date > after && e.date < today).sort((a, b) => a.date.localeCompare(b.date));
   step('find new events', `${SINCE ? `--since ${SINCE}` : `latest in DB ${latest[0].date} (${latest[0].name})`}; ${todo.length} newer on ufcstats${todo.length ? ': ' + todo.map(e => `${e.date} ${e.name}`).join(' | ') : ''}`);
-  if (!todo.length) return;
+  if (!todo.length) { if (!DRY) grade(); return; }
 
   const applied = []; // { ev, eventId }
   for (const ev of todo) {
