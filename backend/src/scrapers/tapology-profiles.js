@@ -32,7 +32,7 @@ const ALL    = process.argv.includes('--all');
 const LIMIT  = (() => { const i = process.argv.indexOf('--limit');  return i > -1 ? parseInt(process.argv[i+1]) : null; })();
 const OFFSET = (() => { const i = process.argv.indexOf('--offset'); return i > -1 ? parseInt(process.argv[i+1]) : 0;    })();
 const DELAY  = 2400;
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 

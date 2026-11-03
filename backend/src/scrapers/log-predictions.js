@@ -5,7 +5,8 @@
  * The log is append-only and the first pick per bout is locked: a bout already
  * logged for this event (same two fighters, either order) is skipped, even if
  * its weight class, rounds or the model have changed since. The database
- * enforces the same rules (insert refused once the event date has passed,
+ * enforces the same rules (insert refused on or after the event date in
+ * America/New_York — no picks on fight day,
  * prediction columns frozen, no deletes).
  *
  * Per bout: generatePrediction() as served on the Predict page — fight's weight
@@ -19,7 +20,7 @@
  * only upcoming-cards.js passes it, and only right after a clean card sync.
  *
  * Flags: --event-id UUID[,UUID]  events to log (required unless --upcoming)
- *        --upcoming              every event dated today or later
+ *        --upcoming              every event dated after today (ET)
  *        --void-missing          see above
  *        --dry-run               print the picks, write nothing
  *
@@ -39,7 +40,8 @@ if (!EVENT_IDS.length && !UPCOMING) {
   process.exit(1);
 }
 
-const todayUtc = () => new Date().toISOString().slice(0, 10);
+// Fight day is never pickable: event dates are US-local, so "today" is the ET date.
+const todayEt = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
 const pairKey = (a, b) => [a, b].sort().join('|');
 const roundsFor = f => {
   const m = (f.time_format || '').match(/^(\d)\s*Rnd/);
@@ -48,8 +50,8 @@ const roundsFor = f => {
 };
 
 async function logEvent(ev) {
-  if (ev.date < todayUtc()) {
-    console.log(`${ev.name} (${ev.date}): event date has passed — nothing logged`);
+  if (ev.date <= todayEt()) {
+    console.log(`${ev.name} (${ev.date}): fight day or later (ET) — nothing logged`);
     return { logged: 0, skipped: 0, voided: 0, errors: 0 };
   }
   const { data: fights, error: fe } = await supabase.from('fights')
@@ -135,7 +137,7 @@ async function logEvent(ev) {
 async function main() {
   let events;
   if (UPCOMING) {
-    const { data, error } = await supabase.from('events').select('id, name, date').gte('date', todayUtc()).order('date');
+    const { data, error } = await supabase.from('events').select('id, name, date').gt('date', todayEt()).order('date');
     if (error) throw new Error(error.message);
     events = data;
   } else {

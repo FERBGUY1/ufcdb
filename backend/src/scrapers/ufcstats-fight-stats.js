@@ -67,7 +67,7 @@ const UFCID  = (() => { const i = process.argv.indexOf('--ufc-id'); return i > -
 const DELAY  = (() => { const i = process.argv.indexOf('--delay');  return i > -1 ? parseInt(process.argv[i + 1]) : 1200; })();
 const LOGFILE = (() => { const i = process.argv.indexOf('--log');   return i > -1 ? process.argv[i + 1] : 'ufcstats-stats-log.json'; })();
 
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const BASE = 'http://ufcstats.com';
 const PROGRESS_FILE = path.resolve(__dirname, '../../../ufcstats-stats-progress.json');

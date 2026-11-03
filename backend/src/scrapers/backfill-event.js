@@ -120,7 +120,7 @@ process.on('exit', code => {
   try { require('fs').writeFileSync(SUMMARY_PATH, JSON.stringify(summary, null, 2)); } catch (_) { /* best effort */ }
 });
 
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const BASE = 'http://ufcstats.com';
 const BACKEND = path.resolve(__dirname, '../..');

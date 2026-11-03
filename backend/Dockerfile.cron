@@ -1,0 +1,25 @@
+# Image for the Railway cron services (ufcdb-weekly, ufcdb-upcoming). The API
+# service (ufcdb) does not use it: Railway only picks up a file named
+# "Dockerfile", so the API keeps building with Railpack.
+#
+# Each cron service sets its own start command and schedule; the scrapers find
+# Chromium through CHROME_PATH (their default is the Windows Chrome path).
+FROM node:22-bookworm-slim
+
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    NODE_ENV=production
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev \
+ && npx playwright-core install --with-deps chromium \
+ && ln -s "$(ls -d /ms-playwright/chromium-*/chrome-linux*/chrome | head -1)" /usr/local/bin/chrome \
+ && /usr/local/bin/chrome --version \
+ && rm -rf /var/lib/apt/lists/* /root/.npm
+
+COPY . .
+ENV CHROME_PATH=/usr/local/bin/chrome
+
+# backend/.cache (Sherdog history, wiki-short-notice pages) is the volume mounted
+# at /app/.cache on ufcdb-weekly; without it every run re-fetches ~4,300 pages.
+CMD ["node", "-r", "dotenv/config", "src/scrapers/cron-run.js", "upcoming"]

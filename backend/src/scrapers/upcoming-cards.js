@@ -23,7 +23,8 @@
  * title flags; an unknown fighter stops that event for manual handling.
  *
  * Flags: --apply              write (default: dry run, nothing written)
- *        --days N             events dated today .. today+N (default 14)
+ *        --days N             events dated tomorrow .. today+N, ET (default 14;
+ *                             a card is never synced or picked on fight day)
  *        --ufc-id ID[,ID]     only these ufcstats events (ignores --days)
  *        --wiki               use the Wikipedia fallback even if ufcstats works
  *        --no-log             sync cards only, do not log predictions
@@ -46,7 +47,7 @@ const NO_LOG = process.argv.includes('--no-log');
 const DAYS = parseInt(arg('--days') || '14', 10);
 const ONLY = (arg('--ufc-id') || '').split(',').map(s => s.trim()).filter(Boolean);
 const BACKEND = path.resolve(__dirname, '../..');
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const MONTHS = { January: '01', February: '02', March: '03', April: '04', May: '05', June: '06', July: '07', August: '08', September: '09', October: '10', November: '11', December: '12' };
 const STAMP = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -83,7 +84,7 @@ async function fetchUfcstatsUpcoming() {
 // Wikipedia fallback: build a backfill-event.js --source-json card file per event.
 async function wikiSources(from, to) {
   const { fetchWikiEventList, fetchWikiFightOrder } = require('./fix-bout-order');
-  const events = (await fetchWikiEventList()).filter(e => e.date >= from && e.date <= to);
+  const events = (await fetchWikiEventList()).filter(e => e.date > from && e.date <= to);
   const out = [];
   for (const e of events) {
     const bouts = await fetchWikiFightOrder(e.wikiUrl);
@@ -140,14 +141,15 @@ function planText(d) {
 async function main() {
   console.log(`UFCDB upcoming cards${APPLY ? ' — APPLY' : ' (DRY RUN — nothing written)'}`);
   fs.writeFileSync(LOG, `upcoming-cards ${new Date().toISOString()}${APPLY ? ' APPLY' : ' DRY RUN'}\n`);
-  const today = new Date().toLocaleDateString('en-CA');
-  const until = new Date(Date.now() + DAYS * 86400000).toLocaleDateString('en-CA');
+  const etDate = ms => new Date(ms).toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+  const today = etDate(Date.now());
+  const until = etDate(Date.now() + DAYS * 86400000);
 
   let events = null;
   if (!FORCE_WIKI) {
     try {
       const listing = await fetchUfcstatsUpcoming();
-      events = ONLY.length ? listing.filter(e => ONLY.includes(e.id)) : listing.filter(e => e.date >= today && e.date <= until);
+      events = ONLY.length ? listing.filter(e => ONLY.includes(e.id)) : listing.filter(e => e.date > today && e.date <= until);
       const missing = ONLY.filter(id => !listing.some(e => e.id === id));
       if (missing.length) { console.log(`✗ not in the ufcstats upcoming listing: ${missing.join(', ')}`); failed = true; }
     } catch (e) {
@@ -160,7 +162,7 @@ async function main() {
     console.log(`source: Wikipedia — ${events.length} events (fighters are matched only, never created; no title flags)`);
   }
   events.sort((a, b) => a.date.localeCompare(b.date));
-  console.log(`${events.length} event(s)${ONLY.length ? '' : ` dated ${today} .. ${until}`}: ${events.map(e => `${e.date} ${e.name}`).join(' | ') || 'none'}`);
+  console.log(`${events.length} event(s)${ONLY.length ? '' : ` dated after ${today} .. ${until}`}: ${events.map(e => `${e.date} ${e.name}`).join(' | ') || 'none'}`);
 
   for (const ev of events) {
     console.log(`\n■ ${ev.date} ${ev.name}${ev.id ? ` [${ev.id}]` : ' [wikipedia]'}`);

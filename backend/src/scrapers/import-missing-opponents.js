@@ -24,7 +24,7 @@ const path         = require('path');
 const DRY   = process.argv.includes('--dry-run');
 const LIMIT = (() => { const i = process.argv.indexOf('--limit'); return i > -1 ? parseInt(process.argv[i+1]) : null; })();
 const DELAY = 2200;
-const CHROME       = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const CHROME       = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const NOMATCH_FILE  = path.resolve(__dirname, '../../../tapology-no-match.json');
 const PROGRESS_FILE = path.resolve(__dirname, '../../../tapology-progress.json');
 
