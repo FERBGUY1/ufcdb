@@ -130,3 +130,5 @@ router.get('/', async (req, res, next) => {
 });
 
 module.exports = router;
+
+module.exports.TOSSUP_PCT = TOSSUP_PCT; // read by cron-run.js for the run summary

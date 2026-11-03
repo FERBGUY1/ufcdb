@@ -77,6 +77,13 @@ Run `fix-fighter-records.js` after any bulk fight insert/delete to resync UFC re
 - **Flags**: `--dry-run` · `--since YYYY-MM-DD`
 - A namesake stop is resolved by running `backfill-event.js --ufc-id <event> --new-fighter <fighter ufc_id>` by hand, then re-running weekly
 
+### Automation — Railway cron (`src/scrapers/cron-run.js`, `Dockerfile.cron`)
+- Project `stellar-victory`: `ufcdb-upcoming` runs `upcoming-cards.js --apply` daily 12:00 UTC; `ufcdb-weekly` runs `weekly-update.js` Mon + Thu 15:00 UTC. Both build `Dockerfile.cron` (via the `RAILWAY_DOCKERFILE_PATH` variable; the API service keeps Railpack) and start `node -r dotenv/config src/scrapers/cron-run.js weekly|upcoming`
+- Scrapers find Chromium through `CHROME_PATH` (default: the Windows Chrome path). ufcstats serves a JS proof-of-work page to plain HTTP, so it is browser-only; Wikipedia and Sherdog are plain HTTP
+- `ufcdb-weekly` has a volume at `/app/.cache` holding `sherdog-history` + `wiki-short-notice` (seeded from this PC 2026-11-03). Without it every weekly run re-fetches ~4,300 Sherdog pages. Volume file access (`railway volume files`) only works while a container is running: temporarily set the start command to `sleep 1500`, deploy, `railway cron run`, upload, then restore the start command and redeploy
+- `cron-run.js` posts one Discord message per run (`DISCORD_WEBHOOK_URL`): red on a non-zero exit / timeout (✗ lines + last output) or, for upcoming, a card within 7 days (ET) with no logged picks; orange on a warning (`!` line, e.g. ufcstats listing failed → Wikipedia); green summary otherwise (weekly: events added, grading, validate, track record with the `TOSSUP_PCT` rule; upcoming: picks per card). `--no-notify` prints instead
+- Railway service config is set with `railway api` (`serviceInstanceUpdate`, one field per call); `railway environment edit --service-config` reported "No changes to apply"
+
 ### `src/scrapers/backfill-event.js` — Single-event backfill from ufcstats
 - **Flags**: `--ufc-id ID` · `--apply` · `--title "0,3"` · `--new-fighter ID[,ID]` (create a verified same-name namesake; slug gets `-2`, `-3`, ...) · `--summary-json PATH` · `--skip-results` · `--interim "1"` · `--upcoming` (scheduled card: syncs kept bouts' weight class / title flags / `time_format`, 5 rounds for bo0 and title bouts; no results, no is_complete) · `--source-json PATH` (with --upcoming; Wikipedia card, fighters matched by name only, never created)
 - ufcstats shows belt icons on TUF / Road to UFC tournament finals too; the dry run reads each belt bout's page title and only counts "UFC … Title Bout"
