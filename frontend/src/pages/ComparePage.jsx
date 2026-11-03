@@ -1,7 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { search as apiSearch, fmtProRecord, proRecord, fmtHeight, getFighter, getEvents, getStyleProfile, getStylePair } from '../lib/api';
-import axios from 'axios';
+import { search as apiSearch, fmtProRecord, proRecord, fmtHeight, getFighter, getEvents, getStyleProfile, getStylePair, getComparison } from '../lib/api';
 import StyleLabel from '../components/StyleLabel';
 import StyleMatchupLine from '../components/StyleMatchupLine';
 
@@ -27,8 +26,8 @@ export default function ComparePage() {
       if (fighter2) setF2(fighter2);
       if (fighter1 && fighter2) {
         setLoading(true);
-        axios.get(`/api/fighters/${fighter1.slug}/compare`, { params: { opponent: fighter2.slug } })
-          .then(r => setData(r.data))
+        getComparison(fighter1.slug, fighter2.slug)
+          .then(setData)
           .catch(() => setError('Could not load comparison.'))
           .finally(() => setLoading(false));
       }
@@ -38,8 +37,7 @@ export default function ComparePage() {
   const runCompare = async (slug1, slug2) => {
     setLoading(true); setError(null); setData(null);
     try {
-      const r = await axios.get(`/api/fighters/${slug1}/compare`, { params: { opponent: slug2 } });
-      setData(r.data);
+      setData(await getComparison(slug1, slug2));
     } catch {
       setError('Could not load comparison. Please try again.');
     } finally {

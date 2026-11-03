@@ -10,6 +10,7 @@ const api = axios.create({
 // ── FIGHTERS ─────────────────────────────────────────────
 export const getFighters    = (p={}) => api.get('/fighters', {params:p}).then(r=>r.data);
 export const getFighter     = (slug) => api.get(`/fighters/${slug}`).then(r=>r.data);
+export const getComparison  = (slug, opponent) => api.get(`/fighters/${slug}/compare`, {params:{opponent}}).then(r=>r.data);
 export const getFighterOdds = (slug) => api.get(`/fighters/${slug}/odds-history`).then(r=>r.data);
 export const updateFighter  = (slug,data) => api.patch(`/fighters/${slug}`,data).then(r=>r.data);
 
