@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { getPrediction, getSnapshots, search, fmtProRecord, getFighter } from '../lib/api';
 import StyleLabel from '../components/StyleLabel';
+import StyleMatchupLine from '../components/StyleMatchupLine';
 
 const WEIGHT_CLASSES = [
   { slug: 'strawweight',         name: 'Strawweight' },
@@ -516,6 +517,20 @@ function PredictionResult({ prediction, f1Name, f2Name }) {
           <span className="text-xs text-gold">{f1?.last_name}</span>
           <span className="text-xs text-red-400">{f2?.last_name}</span>
         </div>
+        {p.style_matchup && (
+          <div className="mt-4 pt-3 border-t border-white/[0.04] text-center">
+            <div className="grid grid-cols-2 gap-3 mb-3">
+              <StyleMini prof={p.style_profiles?.fighter1} />
+              <StyleMini prof={p.style_profiles?.fighter2} />
+            </div>
+            <div className="text-[10px] tracking-[0.2em] text-white/30 uppercase mb-1">How these styles usually match up</div>
+            <StyleMatchupLine matchup={p.style_matchup} className="text-xs" />
+            <p className="text-[10px] text-white/25 mt-1">
+              Historical record only. Style did not pass the model gate, so it does not change the win probability.{' '}
+              <Link to={`/styles?a=${encodeURIComponent(p.style_matchup.a || '')}&b=${encodeURIComponent(p.style_matchup.b || '')}`} className="text-gold/60 hover:text-gold">Explore styles</Link>
+            </p>
+          </div>
+        )}
         <p className="text-[10px] text-white/25 leading-relaxed mt-4 pt-3 border-t border-white/[0.04] text-center">
           Win probability from the UFCDB logistic model ({p.model_version}): point-in-time UFC Elo rating, striking adjusted
           for the quality of opposition, age (and age against rating), accuracy and defense, grappling rates, layoff and pro record.
@@ -606,6 +621,20 @@ function PredictionResult({ prediction, f1Name, f2Name }) {
         <Link to={`/fighters/${f2?.slug}`} className="btn-outline text-xs">{f2?.last_name} Profile</Link>
         <Link to={`/compare?f1=${f1?.slug}&f2=${f2?.slug}`} className="btn-outline text-xs">Compare Fighters</Link>
       </div>
+    </div>
+  );
+}
+
+// Compact style profile (styleEngine axes, UFC stats as of the snapshot). Display only.
+function StyleMini({ prof }) {
+  if (!prof?.hasData) return <div className="text-[11px] text-white/25">No UFC fight statistics for a style profile</div>;
+  const a = prof.axes || {};
+  const f = (v, d = 1) => (v == null ? '—' : Number(v).toFixed(d));
+  return (
+    <div className="text-[11px] text-white/45 leading-relaxed">
+      <div className="text-xs text-gold/80 mb-0.5">{prof.label}</div>
+      <div>{f(a.distance, 0)}% at distance · {f(a.pace)} sig att/min</div>
+      <div>{f(a.wrestling)} TD/15 · {f(a.submission)} sub att/15 · {f(a.control, 0)}% control</div>
     </div>
   );
 }

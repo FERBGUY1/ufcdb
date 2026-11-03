@@ -90,4 +90,38 @@ function buildStylePairHistory(fights, eventById, timelines, snapOpts = {}) {
   return { edgeByFight, labelByFight, table, edgeNow: edge };
 }
 
-module.exports = { AXES, styleProfile, buildStylePairHistory };
+// ── DISPLAY (Predict / Compare / Style Matchups). Never a model input. ──
+
+const STYLE_LABELS = ['Wrestler', 'Submission grappler', 'Submission hunter', 'Grinder', 'Clinch fighter',
+  'Pressure striker', 'Counter striker', 'Striker', 'Balanced'];
+const MIN_PAIR_FIGHTS = 30;
+
+// 95% Wilson score interval for wins/n.
+function wilson(wins, n, z = 1.96) {
+  if (!n) return [0, 1];
+  const p = wins / n, d = 1 + z * z / n;
+  const c = (p + z * z / (2 * n)) / d, h = (z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / d;
+  return [c - h, c + h];
+}
+
+/**
+ * Raw style-vs-style record from A's side, both table directions merged.
+ * Returns { a, b, wins, losses, n, win_pct, ci: [lo, hi] (pct), about_even, mirror, enough, min_n }.
+ * win_pct / ci are null when the pair is a mirror, has an Unknown side, or n < minN.
+ */
+function pairRecord(table, a, b, minN = MIN_PAIR_FIGHTS) {
+  const base = { a, b, min_n: minN };
+  if (!a || !b || a === 'Unknown' || b === 'Unknown') return { ...base, n: 0, wins: 0, losses: 0, win_pct: null, ci: null, about_even: null, mirror: false, enough: false };
+  if (a === b) return { ...base, n: 0, wins: 0, losses: 0, win_pct: null, ci: null, about_even: null, mirror: true, enough: false };
+  const fwd = table[`${a}|${b}`] || { wins: 0, n: 0 }, rev = table[`${b}|${a}`] || { wins: 0, n: 0 };
+  const n = fwd.n + rev.n, wins = fwd.wins + (rev.n - rev.wins);
+  const enough = n >= minN;
+  const [lo, hi] = wilson(wins, n);
+  const r1 = x => Math.round(x * 1000) / 10;
+  return { ...base, n, wins, losses: n - wins, mirror: false, enough,
+    win_pct: enough ? r1(wins / n) : null,
+    ci: enough ? [r1(lo), r1(hi)] : null,
+    about_even: enough ? (lo <= 0.5 && hi >= 0.5) : null };
+}
+
+module.exports = { AXES, STYLE_LABELS, MIN_PAIR_FIGHTS, styleProfile, buildStylePairHistory, pairRecord, wilson };

@@ -44,12 +44,11 @@ export const getAllRankings = ()       => api.get('/rankings/all').then(r=>r.dat
 export const getRankings   = (wc)     => api.get('/rankings', {params:{weight_class:wc}}).then(r=>r.data);
 
 // ── STYLES ───────────────────────────────────────────────
-export const getStyleMatchups = (p={}) => api.get('/styles/matchups',{params:p}).then(r=>r.data);
 // asOf (YYYY-MM-DD): profile from the fights through that date (snapshot picks on Predict).
 export const getStyleProfile = (slug, asOf) => api.get(`/styles/profile/${slug}`, { params: asOf ? { asOf } : {} }).then(r=>r.data);
-export const getStyleList     = ()     => api.get('/styles/list').then(r=>r.data);
-export const getStyleVsStyle  = (s1,s2) =>
-  api.get(`/styles/matchups/${encodeURIComponent(s1)}/vs/${encodeURIComponent(s2)}`).then(r=>r.data);
+// Point-in-time style-vs-style records (styleEngine labels). Display only.
+export const getStylePairs = () => api.get('/styles/pairs').then(r=>r.data);
+export const getStylePair  = (a,b) => api.get(`/styles/pairs/${encodeURIComponent(a)}/vs/${encodeURIComponent(b)}`).then(r=>r.data);
 
 // ── UTILITIES ─────────────────────────────────────────────
 export const fmtRecord = (w,l,d,nc) => {

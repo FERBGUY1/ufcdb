@@ -2,79 +2,6 @@ const express = require('express');
 const router = express.Router();
 const supabase = require('../db/client');
 
-// GET /api/styles/matchups — all style vs style stats
-router.get('/matchups', async (req, res, next) => {
-  try {
-    const { style1, style2, weight_class, min_fights = 5 } = req.query;
-
-    let query = supabase
-      .from('style_matchups')
-      .select('*')
-      .gte('total_fights', parseInt(min_fights))
-      .order('total_fights', { ascending: false });
-
-    if (style1) query = query.or(`style1.eq.${style1},style2.eq.${style1}`);
-    if (style2) query = query.or(`style1.eq.${style2},style2.eq.${style2}`);
-    if (weight_class) {
-      const { data: wc } = await supabase.from('weight_classes').select('id').eq('slug', weight_class).single();
-      if (wc) query = query.eq('weight_class_id', wc.id);
-      else query = query.is('weight_class_id', null);
-    } else {
-      query = query.is('weight_class_id', null);
-    }
-
-    const { data, error } = await query;
-    if (error) throw error;
-
-    res.json({ matchups: data || [] });
-  } catch (err) { next(err); }
-});
-
-// GET /api/styles/list — all available styles
-router.get('/list', async (req, res) => {
-  const styles = [
-    'Boxer', 'Kickboxer', 'Muay Thai', 'Karate', 'Taekwondo',
-    'Wrestler (Collegiate)', 'Wrestler (Freestyle)', 'Wrestler (Greco-Roman)',
-    'Sambo', 'Judo', 'BJJ Specialist', 'Grappler',
-    'Pressure Fighter', 'Counter Striker', 'Dirty Boxer',
-    'Clinch Fighter', 'Submission Hunter', 'Switch Hitter', 'All-Rounder',
-  ];
-  res.json({ styles });
-});
-
-// GET /api/styles/matchups/:style1/vs/:style2
-router.get('/matchups/:style1/vs/:style2', async (req, res, next) => {
-  try {
-    const { style1, style2 } = req.params;
-    const s1 = decodeURIComponent(style1);
-    const s2 = decodeURIComponent(style2);
-
-    const { data, error } = await supabase
-      .from('style_matchups')
-      .select('*, notable_fights')
-      .or(`and(style1.eq.${s1},style2.eq.${s2}),and(style1.eq.${s2},style2.eq.${s1})`)
-      .is('weight_class_id', null)
-      .single();
-
-    if (error || !data) {
-      return res.json({
-        matchup: null,
-        message: `No significant matchup data for ${s1} vs ${s2} yet`,
-      });
-    }
-
-    // Normalize direction
-    const normalized = data.style1 === s1 ? data : {
-      ...data,
-      style1: data.style2, style2: data.style1,
-      style1_wins: data.style2_wins, style2_wins: data.style1_wins,
-      style1_win_pct: data.style2_win_pct, style2_win_pct: data.style1_win_pct,
-    };
-
-    res.json({ matchup: normalized });
-  } catch (err) { next(err); }
-});
-
 // GET /api/styles/fighters?style=Wrestler (Collegiate)
 router.get('/fighters', async (req, res, next) => {
   try {
@@ -111,8 +38,41 @@ router.get('/profile/:slug', async (req, res, next) => {
       .select('id, slug, first_name, last_name, primary_style').eq('slug', req.params.slug).single();
     if (error || !f) return res.status(404).json({ error: `Fighter not found: ${req.params.slug}` });
     const asOf = /^\d{4}-\d{2}-\d{2}$/.test(req.query.asOf || '') ? req.query.asOf : null;
-    const { getStyleProfile } = require('../ml/predictionEngine');
-    res.json({ fighter: f, profile: await getStyleProfile(f.id, asOf), as_of: asOf });
+    const { getStyleProfile, getStyleContext } = require('../ml/predictionEngine');
+    const [profile, ctx] = await Promise.all([getStyleProfile(f.id, asOf), getStyleContext()]);
+    res.json({ fighter: f, profile, scale: ctx.scale, as_of: asOf });
+  } catch (err) { next(err); }
+});
+
+// ── Point-in-time style-vs-style records (styleEngine labels). Display only. ──
+// Each fight is labelled from both fighters' pre-fight stats, so this is the
+// same table the model gate tested; it never feeds a win probability.
+
+// GET /api/styles/pairs — every label pair with n, raw win rate, 95% Wilson
+// interval and an about_even flag. Pairs under min_n carry win_pct null.
+router.get('/pairs', async (req, res, next) => {
+  try {
+    const { getStyleContext } = require('../ml/predictionEngine');
+    const { pairRecord, STYLE_LABELS, MIN_PAIR_FIGHTS } = require('../ml/styleEngine');
+    const ctx = await getStyleContext();
+    const pairs = [];
+    for (let i = 0; i < STYLE_LABELS.length; i++)
+      for (let j = i + 1; j < STYLE_LABELS.length; j++)
+        pairs.push(pairRecord(ctx.table, STYLE_LABELS[i], STYLE_LABELS[j]));
+    res.json({ styles: STYLE_LABELS, min_n: MIN_PAIR_FIGHTS, fights_by_style: ctx.fightsByStyle, pairs });
+  } catch (err) { next(err); }
+});
+
+// GET /api/styles/pairs/:a/vs/:b — one pair from A's side plus notable active
+// fighters of each style (ranked by current Glicko rating; the rating is not returned).
+router.get('/pairs/:a/vs/:b', async (req, res, next) => {
+  try {
+    const { getStyleContext } = require('../ml/predictionEngine');
+    const { pairRecord, STYLE_LABELS } = require('../ml/styleEngine');
+    const a = decodeURIComponent(req.params.a), b = decodeURIComponent(req.params.b);
+    if (!STYLE_LABELS.includes(a) || !STYLE_LABELS.includes(b)) return res.status(400).json({ error: 'Unknown style' });
+    const ctx = await getStyleContext();
+    res.json({ matchup: pairRecord(ctx.table, a, b), notable: { [a]: ctx.notable[a], [b]: ctx.notable[b] } });
   } catch (err) { next(err); }
 });
 

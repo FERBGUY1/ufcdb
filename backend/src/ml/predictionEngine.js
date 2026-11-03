@@ -19,7 +19,7 @@ const { buildTimelines, snapshot, annotateOpponentPriors } = require('./statsEng
 const { computeElo, eloOptions } = require('./eloEngine');
 const { ratingsFromTable, glickoOptions, computeGlicko } = require('./glickoEngine');
 const { applySizePrior } = require('./sizePrior');
-const { styleProfile } = require('./styleEngine');
+const { styleProfile, buildStylePairHistory, pairRecord, STYLE_LABELS } = require('./styleEngine');
 const eraDrift = require('./eraDrift');
 const { FEATURES, DEFAULT_CONFIG, sideFeatures, diffVector, standardize, careerContext } = require('./features');
 
@@ -796,8 +796,8 @@ async function generatePrediction(fighter1Id, fighter2Id, weightClassId, opts = 
     const rounds = wantRounds || defaultRounds(f1, f2, tls.get(fighter1Id) || []);
     const cached = pickCached((rows || []).filter(r => (r.scheduled_rounds ?? 3) === rounds), fighter1Id);
     if (cached) {
-      return { ...cached, fighter1: f1, fighter2: f2, weight_class_context: weightClassContext,
-        style_profiles: { fighter1: styleProfile(snapshot(tls.get(fighter1Id) || [])), fighter2: styleProfile(snapshot(tls.get(fighter2Id) || [])) } };
+      return attachStyleMatchup({ ...cached, fighter1: f1, fighter2: f2, weight_class_context: weightClassContext,
+        style_profiles: { fighter1: styleProfile(snapshot(tls.get(fighter1Id) || [])), fighter2: styleProfile(snapshot(tls.get(fighter2Id) || [])) } });
     }
   }
 
@@ -1043,8 +1043,81 @@ async function generatePrediction(fighter1Id, fighter2Id, weightClassId, opts = 
       .upsert(prediction, { onConflict: 'fighter1_id,fighter2_id,weight_class_id,scheduled_rounds' });
   }
 
-  return { ...prediction, fantasy, fighter1: f1, fighter2: f2, weight_class_context: weightClassContext,
-    style_profiles: { fighter1: styleProfile(snap1), fighter2: styleProfile(snap2) } };
+  return attachStyleMatchup({ ...prediction, fantasy, fighter1: f1, fighter2: f2, weight_class_context: weightClassContext,
+    style_profiles: { fighter1: styleProfile(snap1), fighter2: styleProfile(snap2) } });
+}
+
+// ── STYLE CONTEXT (display only; never feeds a probability) ────────────────
+// Point-in-time style-vs-style table (styleEngine.buildStylePairHistory over
+// the cached timelines, ~0.25 s), every fighter's current label, league scales
+// for the Compare bars, and the rows the Style Matchups explorer ranks.
+// Memoized on the data cache, so it refreshes with it.
+const FINISH_RE = /^(KO|TKO|KO\/TKO|SUB|Submission)/i;
+
+function finishRecord(tl) {
+  const wins = tl.filter(e => e.result === 'win');
+  const finishes = wins.filter(e => FINISH_RE.test(e.method || '')).length;
+  return { finishes, wins: wins.length, pct: wins.length ? Math.round(1000 * finishes / wins.length) / 10 : null };
+}
+
+const p95 = arr => { const s = arr.filter(v => v != null && isFinite(v)).sort((a, b) => a - b); return s.length ? s[Math.floor(0.95 * (s.length - 1))] : null; };
+
+async function getStyleContext() {
+  const data = await getData();
+  if (data.styleCtx) return data.styleCtx;
+  if (!data.styleCtxPromise) {
+    data.styleCtxPromise = (async () => {
+      // Decided bouts rebuilt from the winners' timeline entries (no second fights load);
+      // each bout appears once, keyed to itself as its own "event" for the date.
+      const fights = [], eventById = {};
+      for (const [id, tl] of data.timelines) for (const e of tl) {
+        if (e.result !== 'win' || !e.oppId) continue;
+        fights.push({ id: e.fightId, event_id: e.fightId, fighter1_id: id, fighter2_id: e.oppId, winner_id: id, result: 'win' });
+        eventById[e.fightId] = { date: e.date };
+      }
+      const { table } = buildStylePairHistory(fights, eventById, data.timelines);
+      const fighters = await loadAll('fighters', 'id, slug, first_name, last_name, status, wins, losses, draws');
+      const glickoRows = await loadAll('glicko_ratings', 'fighter_id, rating');
+      const glickoById = new Map(glickoRows.map(r => [r.fighter_id, r.rating]));
+      const fighterById = new Map(fighters.map(f => [f.id, f]));
+      const byStyle = Object.fromEntries(STYLE_LABELS.map(s => [s, []]));
+      const slpm = [], td = [], pace = [];
+      for (const [id, tl] of data.timelines) {
+        const snap = snapshot(tl);
+        const prof = styleProfile(snap);
+        if (!prof.hasData) continue;
+        if (snap.stats_fights >= 3) { slpm.push(snap.slpm); td.push(snap.td_avg); pace.push(prof.axes.pace); }
+        const f = fighterById.get(id);
+        if (f && f.status === 'active' && snap.stats_fights >= 3 && glickoById.has(id) && byStyle[prof.label]) {
+          byStyle[prof.label].push({ slug: f.slug, first_name: f.first_name, last_name: f.last_name,
+            wins: f.wins, losses: f.losses, draws: f.draws, stats_fights: snap.stats_fights, _r: glickoById.get(id) });
+        }
+      }
+      // Ranked by current Glicko rating; the rating itself stays internal (never displayed).
+      for (const s of STYLE_LABELS) byStyle[s] = byStyle[s].sort((a, b) => b._r - a._r).slice(0, 8).map(({ _r, ...rest }) => rest);
+      const counts = Object.fromEntries(STYLE_LABELS.map(s => [s, 0]));
+      for (const [k, v] of Object.entries(table)) { const [a, b] = k.split('|'); counts[a] += v.n; counts[b] += v.n; }
+      data.styleCtx = { table, notable: byStyle, fightsByStyle: counts,
+        scale: { slpm: p95(slpm), td_avg: p95(td), pace: p95(pace), finish_pct: 100 } };
+      return data.styleCtx;
+    })().finally(() => { data.styleCtxPromise = null; });
+  }
+  return data.styleCtxPromise;
+}
+
+async function getStyleMatchup(labelA, labelB) {
+  const { table } = await getStyleContext();
+  return pairRecord(table, labelA, labelB);
+}
+
+async function attachStyleMatchup(result) {
+  try {
+    const a = result.style_profiles?.fighter1?.label, b = result.style_profiles?.fighter2?.label;
+    return { ...result, style_matchup: await getStyleMatchup(a, b) };
+  } catch (e) {
+    console.warn(`predictionEngine: style matchup unavailable (${e.message})`);
+    return result;
+  }
 }
 
 // Current (full-career, raw) style profile for one fighter — the same
@@ -1056,7 +1129,9 @@ async function getStyleProfile(fighterId, asOf = null) {
   const { timelines } = await getData();
   const tl = timelines.get(fighterId) || [];
   const cutoff = asOf ? dayAfter(asOf) : null;
-  return styleProfile(snapshot(cutoff ? tl.filter(e => e.date < cutoff) : tl));
+  const cut = cutoff ? tl.filter(e => e.date < cutoff) : tl;
+  const snap = snapshot(cut);
+  return { ...styleProfile(snap), slpm: snap.slpm ?? null, stats_fights: snap.stats_fights || 0, finish: finishRecord(cut) };
 }
 
 // Peak summary for the Predict page's snapshot selector: { date, rating, current_rating,
@@ -1071,4 +1146,4 @@ async function getSnapshotPeak(fighter) {
   return { date: peak.date, rating: Math.round(peak.rating), current_rating: Math.round(now), confirmed, label: confirmed ? `Peak (${peak.date})` : 'Peak so far', confirm_drop: PEAK_CONFIRM_DROP };
 }
 
-module.exports = { generatePrediction, getStyleProfile, getSnapshotPeak, pickCached, mirrorPrediction };
+module.exports = { generatePrediction, getStyleProfile, getStyleContext, getStyleMatchup, getSnapshotPeak, pickCached, mirrorPrediction };

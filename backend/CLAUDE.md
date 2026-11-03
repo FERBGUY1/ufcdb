@@ -402,6 +402,13 @@ features live in `features.PAIR_FEATURES` and are computed in `diffVector` from 
 `style_profiles: { fighter1, fighter2 }` (not cached) and `GET /api/styles/profile/:slug`
 serves one fighter's current profile — Compare, Predict and the Styles page should read
 these instead of `primary_style` / `style_matchups`.
+Done 2026-11-03 (display only, never a model input): `styleEngine.pairRecord` (both table
+directions merged, 95% Wilson interval, `win_pct` null under `MIN_PAIR_FIGHTS` = 30 or for a
+mirror), `predictionEngine.getStyleContext` (point-in-time pair table, league p95 scales,
+notable active fighters per label ranked by Glicko — rating never returned; memoized on the
+data cache), `style_matchup` on every prediction, `GET /api/styles/pairs` and
+`/pairs/:a/vs/:b`. The old `/styles/matchups` and `/styles/list` routes (the
+`style_matchups` table) were removed.
 
 **Phase 5 — model choice (2026-10-12): logistic stays.** `gbm.js` is a dependency-free
 histogram gradient booster (Newton leaves, L2, depth limit, subsampling, optional monotone

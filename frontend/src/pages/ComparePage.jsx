@@ -1,8 +1,9 @@
 import { useState, useRef, useEffect } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { search as apiSearch, fmtProRecord, proRecord, fmtHeight, getFighter, getEvents } from '../lib/api';
+import { search as apiSearch, fmtProRecord, proRecord, fmtHeight, getFighter, getEvents, getStyleProfile, getStylePair } from '../lib/api';
 import axios from 'axios';
 import StyleLabel from '../components/StyleLabel';
+import StyleMatchupLine from '../components/StyleMatchupLine';
 
 export default function ComparePage() {
   const [searchParams] = useSearchParams();
@@ -591,77 +592,95 @@ function StatCompareRow({ stat }) {
   );
 }
 
-// ── STYLE PROFILE ─────────────────────────────────────────
-// Two fighters' striking-position mix side by side. Style isn't better or
-// worse, so — unlike the Fight Statistics bars — nothing is advantage-colored;
-// each position keeps its own fixed hue (shared with FighterPage's Striking Mix).
+// ── STYLE ─────────────────────────────────────────────────
+// Each fighter's styleEngine profile (UFC fight stats, the same definition as
+// Predict) on four shared-scale bars, plus the historical style-vs-style
+// record. Style is neither better nor worse, so bars are not advantage-colored;
+// each fighter keeps one hue. Bars scale to the league 95th percentile
+// (fighters with 3+ stat fights), so a full bar means top-5% output.
 
-const STYLE_SEGS = [
-  { key: 'distance', label: 'Distance', field: 'sig_distance_pct', color: '#C8A84B' },
-  { key: 'clinch',   label: 'Clinch',   field: 'sig_clinch_pct',   color: '#5b8aa8' },
-  { key: 'ground',   label: 'Ground',   field: 'sig_ground_pct',   color: '#8a9e5b' },
+const STYLE_AXES = [
+  { key: 'volume', label: 'Striking volume', unit: 'sig. landed / min', get: p => p.slpm, scaleKey: 'slpm', n: p => p.stats_fights, nLabel: 'stat fights' },
+  { key: 'grappling', label: 'Grappling', unit: 'takedowns / 15 min', get: p => p.axes?.wrestling, scaleKey: 'td_avg', n: p => p.stats_fights, nLabel: 'stat fights' },
+  { key: 'finishing', label: 'Finishing', unit: '% of UFC wins by KO/TKO or sub', get: p => p.finish?.pct, scaleKey: 'finish_pct', n: p => p.finish?.wins, nLabel: 'UFC wins', pct: true },
+  { key: 'pace', label: 'Pace', unit: 'sig. attempts / min', get: p => p.axes?.pace, scaleKey: 'pace', n: p => p.stats_fights, nLabel: 'stat fights' },
 ];
 
-function styleTotal(f) {
-  return STYLE_SEGS.reduce((s, seg) => s + (f[seg.field] ?? 0), 0);
-}
-
 function StyleProfileSection({ f1, f2 }) {
-  if (styleTotal(f1) <= 0 && styleTotal(f2) <= 0) return null;
+  const [state, setState] = useState(null);
+  useEffect(() => {
+    let live = true;
+    setState(null);
+    Promise.all([getStyleProfile(f1.slug), getStyleProfile(f2.slug)])
+      .then(async ([a, b]) => {
+        let pair = null;
+        const la = a.profile?.label, lb = b.profile?.label;
+        if (a.profile?.hasData && b.profile?.hasData && la && lb && la !== 'Unknown' && lb !== 'Unknown') {
+          pair = la === lb ? { a: la, b: lb, mirror: true } : (await getStylePair(la, lb).catch(() => null))?.matchup;
+        }
+        if (live) setState({ p1: a.profile, p2: b.profile, scale: a.scale || b.scale || {}, pair });
+      })
+      .catch(() => { if (live) setState({ error: true }); });
+    return () => { live = false; };
+  }, [f1.slug, f2.slug]);
+
+  if (!state) return <div className="card p-5 text-xs text-white/30">Loading style profiles…</div>;
+  if (state.error || (!state.p1?.hasData && !state.p2?.hasData)) return null;
+  const { p1, p2, scale, pair } = state;
 
   return (
     <div className="card overflow-hidden">
       <div className="px-5 py-4 border-b border-white/[0.06]">
-        <div className="text-[10px] tracking-[0.3em] text-gold uppercase">Style Profile</div>
-        <p className="text-[11px] text-white/30 mt-0.5">Where each fighter's significant strikes are thrown from</p>
+        <div className="text-[10px] tracking-[0.3em] text-gold uppercase">Style</div>
+        <p className="text-[11px] text-white/30 mt-0.5">From UFC fight statistics. Bars share one scale: full = league top 5%.</p>
       </div>
-      <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-white/[0.06]">
-        <StyleColumn f={f1} />
-        <StyleColumn f={f2} />
-      </div>
-    </div>
-  );
-}
-
-function StyleColumn({ f }) {
-  const raw = STYLE_SEGS.map(s => ({ ...s, pct: f[s.field] ?? 0 }));
-  const total = raw.reduce((a, b) => a + b.pct, 0);
-
-  return (
-    <div className="p-5">
-      <div className="text-xs text-white/40 font-medium uppercase tracking-wider mb-4">
-        {f.first_name} {f.last_name}
-      </div>
-      {total <= 0 ? (
-        <div className="text-xs text-white/20 py-2">No striking-position data on record</div>
-      ) : (
-        (() => {
-          const segs = raw.map(s => ({ ...s, share: (s.pct / total) * 100 }));
-          const dominant = segs.reduce((a, b) => (b.pct > a.pct ? b : a));
-          return (
-            <>
-              <div className="flex h-3 rounded-full overflow-hidden bg-dark-5 mb-4">
-                {segs.map(s => s.share > 0 && (
-                  <div key={s.key} style={{ width: `${s.share}%`, backgroundColor: s.color }}
-                       title={`${s.label} ${Math.round(s.pct)}%`} />
-                ))}
+      <div className="grid grid-cols-2 divide-x divide-white/[0.06] border-b border-white/[0.06]">
+        {[[f1, p1], [f2, p2]].map(([f, p], i) => (
+          <div key={i} className="px-5 py-3">
+            <div className="text-xs text-white/40 font-medium uppercase tracking-wider truncate">{f.first_name} {f.last_name}</div>
+            <div className={`text-sm mt-0.5 ${i === 0 ? 'text-gold' : 'text-sky-300'}`}>{p?.hasData ? p.label : 'No style data'}</div>
+            {p?.hasData && (
+              <div className="text-[10px] text-white/30 mt-0.5">
+                {Math.round(p.axes.distance ?? 0)}% distance · {Math.round(p.axes.clinch ?? 0)}% clinch · {Math.round(p.axes.ground ?? 0)}% ground
               </div>
-              <div className="space-y-2">
-                {segs.map(s => (
-                  <div key={s.key} className="flex items-center gap-2.5">
-                    <span className="w-2.5 h-2.5 rounded-sm flex-shrink-0" style={{ backgroundColor: s.color }} />
-                    <span className="text-xs text-white/50 flex-1">{s.label}</span>
-                    <span className="text-xs font-medium text-white/80">{Math.round(s.pct)}%</span>
+            )}
+          </div>
+        ))}
+      </div>
+      <div className="p-5 space-y-4">
+        {STYLE_AXES.map(ax => (
+          <div key={ax.key}>
+            <div className="flex items-baseline justify-between mb-1.5">
+              <span className="text-xs text-white/70">{ax.label}</span>
+              <span className="text-[10px] text-white/30">{ax.unit}</span>
+            </div>
+            {[[p1, 'bg-gold/80'], [p2, 'bg-sky-400/70']].map(([p, color], i) => {
+              const v = p?.hasData || ax.key === 'finishing' ? ax.get(p || {}) : null;
+              const n = ax.n(p || {}) ?? 0;
+              const max = scale[ax.scaleKey] || 1;
+              const w = v == null ? 0 : Math.min(100, (v / max) * 100);
+              return (
+                <div key={i} className="flex items-center gap-3 mb-1">
+                  <div className="flex-1 h-2 bg-dark-5 rounded-full overflow-hidden">
+                    <div className={`h-full ${color} rounded-full`} style={{ width: `${w}%` }} />
                   </div>
-                ))}
-              </div>
-              <p className="text-[11px] text-white/30 mt-4 pt-4 border-t border-white/5">
-                {Math.round(dominant.pct)}% from <span className="text-white/60">{dominant.label.toLowerCase()}</span>
-                {dominant.key === 'distance' ? ' — a range striker' : dominant.key === 'ground' ? ' — ground-and-pound heavy' : ' — a clinch fighter'}.
-              </p>
-            </>
-          );
-        })()
+                  <span className="w-12 text-right text-xs text-white/80 tabular-nums">{v == null ? '—' : ax.pct ? `${Math.round(v)}%` : Number(v).toFixed(1)}</span>
+                  <span className="w-24 text-[10px] text-white/30 tabular-nums">n={n} {ax.nLabel}</span>
+                </div>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+      {pair && (
+        <div className="px-5 py-4 border-t border-white/[0.06]">
+          <div className="text-[10px] tracking-[0.2em] text-white/30 uppercase mb-1">Style vs style</div>
+          <StyleMatchupLine matchup={pair} className="text-xs" />
+          <p className="text-[10px] text-white/25 mt-1">
+            Every UFC fight labelled from both fighters' stats before it. Historical record only.{' '}
+            {!pair.mirror && <Link to={`/styles?a=${encodeURIComponent(pair.a)}&b=${encodeURIComponent(pair.b)}`} className="text-gold/60 hover:text-gold">Explore styles</Link>}
+          </p>
+        </div>
       )}
     </div>
   );

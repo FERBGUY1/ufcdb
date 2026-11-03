@@ -1,249 +1,207 @@
-import { useEffect, useState } from 'react';
-import { getStyleMatchups, getStyleList, getStyleVsStyle } from '../lib/api';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { getStylePairs, getStylePair, fmtRecord } from '../lib/api';
+import StyleMatchupLine, { stylePlural } from '../components/StyleMatchupLine';
 
-const STYLE_COLORS = {
-  'Boxer':                 'bg-blue-900/30 text-blue-300 border-blue-800/30',
-  'Kickboxer':             'bg-red-900/30 text-red-300 border-red-800/30',
-  'Muay Thai':             'bg-orange-900/30 text-orange-300 border-orange-800/30',
-  'Karate':                'bg-yellow-900/30 text-yellow-300 border-yellow-800/30',
-  'Taekwondo':             'bg-cyan-900/30 text-cyan-300 border-cyan-800/30',
-  'Wrestler (Collegiate)': 'bg-green-900/30 text-green-300 border-green-800/30',
-  'Wrestler (Freestyle)':  'bg-emerald-900/30 text-emerald-300 border-emerald-800/30',
-  'Wrestler (Greco-Roman)':'bg-teal-900/30 text-teal-300 border-teal-800/30',
-  'Sambo':                 'bg-purple-900/30 text-purple-300 border-purple-800/30',
-  'Judo':                  'bg-indigo-900/30 text-indigo-300 border-indigo-800/30',
-  'BJJ Specialist':        'bg-violet-900/30 text-violet-300 border-violet-800/30',
-  'Grappler':              'bg-fuchsia-900/30 text-fuchsia-300 border-fuchsia-800/30',
-  'Pressure Fighter':      'bg-rose-900/30 text-rose-300 border-rose-800/30',
-  'Counter Striker':       'bg-pink-900/30 text-pink-300 border-pink-800/30',
-  'Submission Hunter':     'bg-lime-900/30 text-lime-300 border-lime-800/30',
-  'All-Rounder':           'bg-amber-900/30 text-amber-300 border-amber-800/30',
+// Style Matchups explorer. Labels come from styleEngine: every UFC fight is
+// labelled from both fighters' statistics BEFORE that fight, so the record is
+// point-in-time (the same table the model gate tested; it is display only).
+// Pairs under the minimum sample show n but no rate.
+
+const STYLE_HINT = {
+  'Wrestler': '3+ takedowns per 15 min',
+  'Submission grappler': 'takedowns plus frequent submission attempts',
+  'Submission hunter': 'submission attempts without heavy wrestling',
+  'Grinder': 'steady takedowns, ground strikes or control',
+  'Clinch fighter': '25%+ of strikes in the clinch',
+  'Pressure striker': 'high-volume striker at range',
+  'Counter striker': 'lower volume, strong striking defense',
+  'Striker': 'range striker, few takedowns',
+  'Balanced': 'no dominant tendency',
 };
 
-const styleColor = (s) => STYLE_COLORS[s] || 'bg-dark-4 text-white/50 border-white/10';
-
 export default function StylesPage() {
-  const [styles, setStyles]     = useState([]);
-  const [matchups, setMatchups] = useState([]);
-  const [selected1, setSel1]    = useState(null);
-  const [selected2, setSel2]    = useState(null);
-  const [detail, setDetail]     = useState(null);
-  const [loading, setLoading]   = useState(true);
-  const [detailLoading, setDL]  = useState(false);
+  const [params, setParams] = useSearchParams();
+  const [all, setAll] = useState(null);
+  const [detail, setDetail] = useState(null);
+  const [error, setError] = useState(null);
+  const a = params.get('a'), b = params.get('b');
 
   useEffect(() => {
-    Promise.all([getStyleList(), getStyleMatchups({ min_fights: 3 })])
-      .then(([sl, sm]) => { setStyles(sl.styles||[]); setMatchups(sm.matchups||[]); })
-      .finally(() => setLoading(false));
+    getStylePairs().then(setAll).catch(() => setError('Could not load style records.'));
   }, []);
 
-  const pickStyle = async (style) => {
-    if (!selected1) { setSel1(style); return; }
-    if (!selected2 && style !== selected1) {
-      setSel2(style);
-      setDL(true);
-      const d = await getStyleVsStyle(selected1, style);
-      setDetail(d);
-      setDL(false);
-      return;
-    }
-    // Reset
-    setSel1(style); setSel2(null); setDetail(null);
-  };
+  useEffect(() => {
+    setDetail(null);
+    if (!a || !b || a === b) return;
+    let live = true;
+    getStylePair(a, b).then(d => { if (live) setDetail(d); }).catch(() => { if (live) setDetail({ error: true }); });
+    return () => { live = false; };
+  }, [a, b]);
 
-  const reset = () => { setSel1(null); setSel2(null); setDetail(null); };
+  const pick = (s) => {
+    if (!a || (a && b)) setParams({ a: s });
+    else if (s === a) setParams({});
+    else setParams({ a, b: s });
+  };
 
   return (
     <main className="max-w-6xl mx-auto px-4 py-8">
-      <h1 className="page-header">STYLE MATCHUP ANALYTICS</h1>
+      <h1 className="page-header">STYLE MATCHUPS</h1>
       <p className="page-sub">
-        Historical win rates between every fighting style combination across all UFC fights.
-        Click a style to select it, then click another to see how they match up.
+        How fighting styles have fared against each other in the UFC. Each fight is labelled from both fighters'
+        statistics before that fight. Pick two styles. Records under {all?.min_n ?? 30} fights are hidden.
+        This is history only: style did not improve the win-probability model, so the predictor ignores it.
       </p>
 
-      {/* Style selector grid */}
-      <div className="mb-8">
-        <div className="text-xs text-white/30 mb-3">
-          {!selected1 ? 'Select a fighting style to begin' :
-           !selected2 ? `${selected1} selected — now pick an opponent style` :
-           `${selected1} vs ${selected2}`}
-          {selected1 && (
-            <button onClick={reset} className="ml-3 text-gold hover:underline">Reset</button>
-          )}
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {styles.map(s => (
-            <button key={s} onClick={() => pickStyle(s)}
-              className={`text-xs px-3 py-2 rounded-lg border transition-all duration-150 ${
-                s === selected1 ? 'ring-2 ring-gold ring-offset-1 ring-offset-dark-DEFAULT ' + styleColor(s) :
-                s === selected2 ? 'ring-2 ring-red-400 ring-offset-1 ring-offset-dark-DEFAULT ' + styleColor(s) :
-                styleColor(s)
-              }`}>
-              {s}
-            </button>
-          ))}
-        </div>
-      </div>
+      {error && <div className="card p-6 text-white/40 text-sm">{error}</div>}
+      {!all && !error && <div className="text-white/30 text-center py-8">Loading style records…</div>}
 
-      {/* Detail matchup */}
-      {(detailLoading || detail) && (
-        <div className="card p-6 mb-8">
-          {detailLoading ? (
-            <div className="text-center text-white/30 py-8">Loading matchup data...</div>
-          ) : detail?.matchup ? (
-            <MatchupDetail matchup={detail.matchup} />
-          ) : (
-            <div className="text-center text-white/30 py-8">
-              {detail?.message || 'No significant matchup data for this combination yet.'}
-              <p className="text-xs mt-2">This will populate as fight data is imported.</p>
+      {all && (
+        <>
+          <div className="mb-6">
+            <div className="text-xs text-white/40 mb-3">
+              {!a ? 'Select a style' : !b ? `${a} selected. Now pick an opponent style.` : `${a} vs ${b}`}
+              {a && <button onClick={() => setParams({})} className="ml-3 text-gold hover:underline">Reset</button>}
             </div>
-          )}
-        </div>
-      )}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {all.styles.map(s => (
+                <button key={s} onClick={() => pick(s)}
+                  className={`text-left px-3 py-2 rounded-lg border transition-colors ${
+                    s === a ? 'border-gold bg-gold/10' : s === b ? 'border-sky-400 bg-sky-400/10' : 'border-white/10 bg-dark-4 hover:border-white/25'}`}>
+                  <div className="text-sm text-white/90">{s}</div>
+                  <div className="text-[10px] text-white/35">{STYLE_HINT[s]} · n={all.fights_by_style?.[s] ?? 0} fights</div>
+                </button>
+              ))}
+            </div>
+          </div>
 
-      {/* All matchups table */}
-      <div>
-        <h2 className="section-title">All Style Matchups</h2>
-        {loading ? (
-          <div className="text-white/30 text-center py-8">Loading matchup data...</div>
-        ) : matchups.length === 0 ? (
-          <div className="card p-8 text-center text-white/30">
-            <p className="text-lg mb-2">No matchup data yet</p>
-            <p className="text-sm">Run the scraper and style computation to populate this section.</p>
-            <code className="text-xs bg-dark-4 px-3 py-1.5 rounded mt-3 inline-block text-gold">
-              npm run scrape:ufcstats && npm run compute:styles
-            </code>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-white/[0.06]">
-                  {['Style 1','Style 2','Fights','Style 1 Win%','Style 2 Win%','KO%','Sub%','Dec%','Avg Time'].map(h => (
-                    <th key={h} className="text-left px-4 py-3 text-[10px] tracking-[0.15em] text-white/30 uppercase font-medium whitespace-nowrap">
-                      {h}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {matchups.map((m,i) => (
-                  <tr key={i}
-                    onClick={() => { setSel1(m.style1); setSel2(m.style2); setDetail({ matchup: m }); window.scrollTo(0,0); }}
-                    className="border-b border-white/[0.03] hover:bg-white/[0.02] cursor-pointer transition-colors">
-                    <td className="px-4 py-3">
-                      <span className={`text-xs px-2 py-1 rounded border ${styleColor(m.style1)}`}>{m.style1}</span>
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className={`text-xs px-2 py-1 rounded border ${styleColor(m.style2)}`}>{m.style2}</span>
-                    </td>
-                    <td className="px-4 py-3 text-white/50">{m.total_fights}</td>
-                    <td className="px-4 py-3">
-                      <WinPctCell pct={m.style1_win_pct} />
-                    </td>
-                    <td className="px-4 py-3">
-                      <WinPctCell pct={m.style2_win_pct} />
-                    </td>
-                    <td className="px-4 py-3 text-white/50">{m.ko_pct}%</td>
-                    <td className="px-4 py-3 text-white/50">{m.sub_pct}%</td>
-                    <td className="px-4 py-3 text-white/50">{m.dec_pct}%</td>
-                    <td className="px-4 py-3 text-white/50">{fmtTime(m.avg_fight_time)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+          {a && b && <PairDetail a={a} b={b} detail={detail} />}
+
+          <MatrixSection all={all} a={a} b={b} onPick={(r, c) => setParams({ a: r, b: c })} />
+        </>
+      )}
     </main>
   );
 }
 
-function MatchupDetail({ matchup: m }) {
-  const s1Wins = parseFloat(m.style1_win_pct);
-  const s2Wins = parseFloat(m.style2_win_pct);
-  const dominant = s1Wins > s2Wins ? m.style1 : m.style2;
-  const domPct   = Math.max(s1Wins, s2Wins).toFixed(1);
+function PairDetail({ a, b, detail }) {
+  if (!detail) return <div className="card p-6 mb-8 text-white/30 text-sm">Loading…</div>;
+  if (detail.error) return <div className="card p-6 mb-8 text-white/40 text-sm">Could not load this matchup.</div>;
+  const m = detail.matchup;
+  return (
+    <div className="card p-6 mb-8">
+      <div className="flex items-center gap-3 flex-wrap mb-4">
+        <span className="text-sm px-3 py-1.5 rounded-lg border border-gold/50 text-gold">{a}</span>
+        <span className="font-display text-xl text-loss">VS</span>
+        <span className="text-sm px-3 py-1.5 rounded-lg border border-sky-400/50 text-sky-300">{b}</span>
+        <span className="ml-auto text-xs text-white/35">n={m.n} UFC fights</span>
+      </div>
 
+      {m.enough ? (
+        <>
+          <div className="flex items-baseline gap-3 mb-2">
+            <span className="font-display text-4xl tracking-wider text-gold">{m.win_pct}%</span>
+            <span className="text-sm text-white/50">{a} win rate ({m.wins}–{m.losses})</span>
+            {m.about_even && <span className="text-[10px] uppercase tracking-wider px-2 py-0.5 rounded border border-white/20 text-white/60">About even</span>}
+          </div>
+          <div className="relative h-3 bg-dark-5 rounded-full overflow-hidden mb-1">
+            <div className="absolute inset-y-0 bg-white/10" style={{ left: `${m.ci[0]}%`, width: `${m.ci[1] - m.ci[0]}%` }} />
+            <div className="absolute inset-y-0 left-0 bg-gold/70" style={{ width: `${m.win_pct}%` }} />
+            <div className="absolute inset-y-0 w-px bg-white/60" style={{ left: '50%' }} />
+          </div>
+          <div className="text-[10px] text-white/30 mb-3">95% interval {m.ci[0]}–{m.ci[1]}%. White line = 50%.</div>
+        </>
+      ) : null}
+      <StyleMatchupLine matchup={m} className="text-sm" />
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mt-6 pt-5 border-t border-white/[0.06]">
+        <NotableList style={a} rows={detail.notable?.[a]} accent="text-gold" />
+        <NotableList style={b} rows={detail.notable?.[b]} accent="text-sky-300" />
+      </div>
+    </div>
+  );
+}
+
+function NotableList({ style, rows, accent }) {
   return (
     <div>
-      <div className="flex items-center gap-4 mb-6 flex-wrap">
-        <span className={`text-sm px-3 py-1.5 rounded-lg border ${styleColor(m.style1)}`}>{m.style1}</span>
-        <span className="font-display text-xl text-loss">VS</span>
-        <span className={`text-sm px-3 py-1.5 rounded-lg border ${styleColor(m.style2)}`}>{m.style2}</span>
-        <div className="ml-auto text-xs text-white/30">{m.total_fights} fights in database</div>
-      </div>
-
-      <div className="text-sm text-gold mb-4 font-medium">
-        {dominant} fighters win this matchup {domPct}% of the time historically.
-      </div>
-
-      {/* Win% bar */}
-      <div className="mb-6">
-        <div className="flex justify-between text-xs text-white/40 mb-1.5">
-          <span>{m.style1} — {m.style1_win_pct}%</span>
-          <span>{m.style2_win_pct}% — {m.style2}</span>
-        </div>
-        <div className="h-4 bg-dark-5 rounded-full overflow-hidden flex">
-          <div className="bg-gold/70 h-full transition-all duration-700" style={{width:`${m.style1_win_pct}%`}} />
-          <div className="bg-red-700/70 h-full transition-all duration-700" style={{width:`${m.style2_win_pct}%`}} />
-        </div>
-      </div>
-
-      {/* Method breakdown */}
-      <div className="grid grid-cols-3 gap-4 mb-6">
-        <StatBox label="Finish by KO/TKO" value={`${m.ko_pct}%`} />
-        <StatBox label="Finish by Sub" value={`${m.sub_pct}%`} />
-        <StatBox label="Goes to Decision" value={`${m.dec_pct}%`} />
-      </div>
-
-      {/* Average fight time */}
-      <div className="text-xs text-white/30">
-        Average fight time: <span className="text-white/60">{fmtTime(m.avg_fight_time)}</span>
-      </div>
-
-      {/* Notable fights */}
-      {m.notable_fights?.length > 0 && (
-        <div className="mt-5 pt-5 border-t border-white/[0.06]">
-          <div className="text-[10px] tracking-[0.15em] text-white/30 uppercase mb-3">Notable Fights</div>
-          <div className="space-y-2">
-            {m.notable_fights.map((f,i) => (
-              <div key={i} className="flex items-center gap-2 text-xs text-white/60">
-                <span className="text-white font-medium">{f.fighter1}</span>
-                <span className="text-white/30">vs</span>
-                <span className="text-white font-medium">{f.fighter2}</span>
-                <span className="text-white/30">·</span>
-                <span className="text-gold">{f.winner} won</span>
-                <span className="text-white/20">· {f.method}</span>
-                <span className="ml-auto text-white/20">{f.date?.slice(0,4)}</span>
-              </div>
-            ))}
-          </div>
-        </div>
+      <div className="text-[10px] tracking-[0.15em] text-white/30 uppercase mb-1">Notable active {stylePlural(style).toLowerCase()}</div>
+      <div className="text-[10px] text-white/25 mb-2">Highest current rating; style from career UFC stats (3+ stat fights)</div>
+      {!rows?.length ? <div className="text-xs text-white/30">None</div> : (
+        <ol className="space-y-1">
+          {rows.map((f, i) => (
+            <li key={f.slug} className="flex items-center gap-2 text-xs">
+              <span className="w-4 text-white/25 tabular-nums">{i + 1}</span>
+              <Link to={`/fighters/${f.slug}`} className={`hover:underline ${accent}`}>{f.first_name} {f.last_name}</Link>
+              <span className="ml-auto text-white/35 tabular-nums">{fmtRecord(f.wins, f.losses, f.draws)} UFC · n={f.stats_fights} stat fights</span>
+            </li>
+          ))}
+        </ol>
       )}
     </div>
   );
 }
 
-function WinPctCell({ pct }) {
-  const n = parseFloat(pct);
-  const color = n > 55 ? 'text-win' : n < 45 ? 'text-loss' : 'text-white/60';
-  return <span className={`font-medium ${color}`}>{n.toFixed(1)}%</span>;
-}
+// Row style's win rate against the column style. Grey = under the minimum
+// sample; muted = about even (95% interval includes 50%).
+function MatrixSection({ all, a, b, onPick }) {
+  const byKey = useMemo(() => {
+    const m = {};
+    for (const p of all.pairs) {
+      m[`${p.a}|${p.b}`] = p;
+      m[`${p.b}|${p.a}`] = { ...p, a: p.b, b: p.a, wins: p.losses, losses: p.wins,
+        win_pct: p.win_pct == null ? null : Math.round((100 - p.win_pct) * 10) / 10,
+        ci: p.ci ? [Math.round((100 - p.ci[1]) * 10) / 10, Math.round((100 - p.ci[0]) * 10) / 10] : null };
+    }
+    return m;
+  }, [all]);
 
-function StatBox({ label, value }) {
+  const cellClass = (p) => {
+    if (!p || !p.enough) return 'bg-dark-4 text-white/20';
+    if (p.about_even) return 'bg-white/[0.04] text-white/50';
+    return p.win_pct > 50 ? 'bg-emerald-500/20 text-emerald-200' : 'bg-rose-500/20 text-rose-200';
+  };
+
   return (
-    <div className="bg-dark-4 rounded-lg p-3 text-center">
-      <div className="font-display text-xl tracking-wider text-gold">{value}</div>
-      <div className="text-[10px] text-white/30 mt-0.5">{label}</div>
+    <div>
+      <h2 className="section-title">All style records</h2>
+      <p className="text-[11px] text-white/35 mb-3">
+        Row style's win rate against the column style. Green or red only when the 95% interval excludes 50%.
+        Grey cells have fewer than {all.min_n} fights. Click a cell for details.
+      </p>
+      <div className="overflow-x-auto">
+        <table className="text-xs border-separate border-spacing-1 min-w-[720px]">
+          <thead>
+            <tr>
+              <th />
+              {all.styles.map(c => <th key={c} className="px-1 py-1 text-[10px] font-medium text-white/40 align-bottom w-[72px]">{c}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {all.styles.map(r => (
+              <tr key={r}>
+                <th className="pr-2 text-right text-[10px] font-medium text-white/50 whitespace-nowrap">{r}</th>
+                {all.styles.map(c => {
+                  if (r === c) return <td key={c} className="rounded bg-dark-5/50 text-center text-white/15">—</td>;
+                  const p = byKey[`${r}|${c}`];
+                  const sel = (r === a && c === b);
+                  return (
+                    <td key={c}>
+                      <button onClick={() => onPick(r, c)}
+                        title={p?.enough ? `${r} ${p.win_pct}% vs ${c} (${p.wins}–${p.losses}, n=${p.n}; 95% ${p.ci[0]}–${p.ci[1]}%)` : `${r} vs ${c}: n=${p?.n ?? 0}, too few fights`}
+                        className={`w-full rounded px-1 py-1.5 text-center leading-tight ${cellClass(p)} ${sel ? 'ring-2 ring-gold' : 'hover:ring-1 hover:ring-white/30'}`}>
+                        <div className="tabular-nums">{p?.enough ? `${Math.round(p.win_pct)}%` : '·'}</div>
+                        <div className="text-[9px] opacity-60 tabular-nums">n={p?.n ?? 0}</div>
+                      </button>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
-}
-
-function fmtTime(seconds) {
-  if (!seconds) return '--';
-  const s = parseInt(seconds);
-  const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${m}:${rem.toString().padStart(2,'0')}`;
 }
