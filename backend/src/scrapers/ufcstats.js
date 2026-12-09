@@ -25,7 +25,7 @@ function pLimit(concurrency) {
 const supabase = require('../db/client');
 
 const DELAY = parseInt(process.env.SCRAPE_DELAY_MS || '1500');
-const BASE = 'http://ufcstats.com';
+const BASE = 'https://www.ufcstats.com';
 
 // Concurrency — max 2 simultaneous requests to be respectful
 const limit = pLimit(2);

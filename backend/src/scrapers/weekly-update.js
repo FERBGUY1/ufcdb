@@ -92,7 +92,7 @@ async function fetchCompletedListing() {
   const browser = await chromium.launch({ executablePath: CHROME, headless: true });
   try {
     const page = await (await browser.newContext({ userAgent: UA })).newPage();
-    await page.goto('http://ufcstats.com/statistics/events/completed', { waitUntil: 'domcontentloaded', timeout: 45000 });
+    await page.goto('https://www.ufcstats.com/statistics/events/completed', { waitUntil: 'domcontentloaded', timeout: 45000 });
     await page.waitForSelector('a[href*="/event-details/"]', { timeout: 30000 });
     const $ = cheerio.load(await page.content());
     return $('tr.b-statistics__table-row').map((_, tr) => {

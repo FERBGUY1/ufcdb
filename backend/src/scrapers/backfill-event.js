@@ -122,7 +122,7 @@ process.on('exit', code => {
 
 const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
-const BASE = 'http://ufcstats.com';
+const BASE = 'https://www.ufcstats.com';
 const BACKEND = path.resolve(__dirname, '../..');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -172,6 +172,7 @@ async function get(url) {
       await sleep(3000 * attempt);
     }
   }
+  throw new Error(`ufcstats gate: still challenged after 3 attempts (${url})`);
 }
 
 // ── source parsing ──────────────────────────────────────────────────────────
@@ -201,7 +202,7 @@ async function fetchListingEntry() {
 
 async function fetchSourceCard() {
   const $ = cheerio.load(await get(`${BASE}/event-details/${UFCID}`));
-  return $('tr[data-link*="/fight-details/"]').map((_, tr) => {
+  return $('tr[data-href*="/fight-details/"]').map((_, tr) => {
     const cols = $(tr).find('td');
     const fids = $(tr).find('a[href*="/fighter-details/"]').map((_, a) => ({
       ufcId: ($(a).attr('href') || '').split('/').pop(),
@@ -209,9 +210,9 @@ async function fetchSourceCard() {
     })).get();
     const colP = i => $(cols[i]).find('p').map((_, x) => $(x).text().replace(/\s+/g, ' ').trim()).get();
     return {
-      fightId: ($(tr).attr('data-link') || '').split('/').pop(),
+      fightId: ($(tr).attr('data-href') || '').split('/').pop(),
       fighters: fids.slice(0, 2),
-      title: $(tr).find('img[src*="belt.png"]').length > 0,
+      title: $(tr).find('img[src*="/belt."]').length > 0,
       flags: $(cols[0]).find('.b-flag__text').map((_, x) => $(x).text().trim().toLowerCase()).get(),
       wc: (colP(6)[0] || '').trim(),
       methodRaw: (colP(7)[0] || '').trim(),

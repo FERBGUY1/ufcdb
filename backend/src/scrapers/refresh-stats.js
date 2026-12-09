@@ -11,7 +11,7 @@ const cheerio = require('cheerio');
 const supabase = require('../db/client');
 
 const DELAY = parseInt(process.env.SCRAPE_DELAY_MS || '1500');
-const BASE  = 'http://ufcstats.com';
+const BASE  = 'https://www.ufcstats.com';
 
 const http = axios.create({
   timeout: 15000,

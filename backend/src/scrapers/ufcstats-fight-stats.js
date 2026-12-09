@@ -69,7 +69,7 @@ const LOGFILE = (() => { const i = process.argv.indexOf('--log');   return i > -
 
 const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
-const BASE = 'http://ufcstats.com';
+const BASE = 'https://www.ufcstats.com';
 const PROGRESS_FILE = path.resolve(__dirname, '../../../ufcstats-stats-progress.json');
 const TODAY = new Date().toISOString().split('T')[0];
 
@@ -119,6 +119,7 @@ async function get(url) {
       await sleep(3000 * attempt);
     }
   }
+  throw new Error(`ufcstats gate: still challenged after 3 attempts (${url})`);
 }
 
 // ── Parsing helpers ─────────────────────────────────────────────────────────
@@ -254,7 +255,9 @@ function parseFightPage(html) {
     if (m) judges.push({ name: m[1].trim(), a: +m[2], b: +m[3] });
   });
 
-  // stats tables: 0=totals, 1=per-round totals, 2=sig totals, 3=per-round sig
+  // stats tables: 0=totals, 1=per-round totals, 2=sig totals, 3=per-round sig.
+  // Since the late-Nov 2026 redesign the per-round tbody also carries "Round N"
+  // header rows (th only) — keep only rows with data cells.
   const tables = $('table').toArray();
   if (tables.length < 1) return { pageFighters, totals: null, rounds: [], timeFormat, judges };
 
@@ -264,8 +267,8 @@ function parseFightPage(html) {
     return { pageFighters, totals: null, rounds: [], timeFormat, judges };
   }
 
-  const roundTotals = tables[1] ? $(tables[1]).find('tbody tr').toArray().map(tr => parseTotalsRow($, tr)) : [];
-  const roundSig    = tables[3] ? $(tables[3]).find('tbody tr').toArray().map(tr => parseSigRow($, tr)) : [];
+  const roundTotals = tables[1] ? $(tables[1]).find('tbody tr').filter((_, tr) => $(tr).find('td').length > 0).toArray().map(tr => parseTotalsRow($, tr)) : [];
+  const roundSig    = tables[3] ? $(tables[3]).find('tbody tr').filter((_, tr) => $(tr).find('td').length > 0).toArray().map(tr => parseSigRow($, tr)) : [];
   const nRounds = Math.max(roundTotals.length, roundSig.length);
   const rounds = [];
   for (let r = 0; r < nRounds; r++) {
@@ -389,7 +392,7 @@ async function main() {
     catch (e) { log.errors.push(`${evLabel}: event page failed (${e.message})`); continue; }
 
     const $ = cheerio.load(evHtml);
-    const pageRows = $('tr[data-link*="/fight-details/"]').map((_, tr) => {
+    const pageRows = $('tr[data-href*="/fight-details/"]').map((_, tr) => {
       const cols = $(tr).find('td');
       const fids = $(tr).find('a[href*="/fighter-details/"]').map((_, a) => ({
         ufcId: ($(a).attr('href') || '').split('/').pop(),
@@ -397,7 +400,7 @@ async function main() {
       })).get();
       const colP = i => $(cols[i]).find('p').map((_, x) => $(x).text().replace(/\s+/g, ' ').trim()).get();
       return {
-        fightId: ($(tr).attr('data-link') || '').split('/').pop(),
+        fightId: ($(tr).attr('data-href') || '').split('/').pop(),
         fighters: fids.slice(0, 2),
         // result columns on the event page: 0 flag | 7 method | 8 round | 9 time
         flags: $(cols[0]).find('.b-flag__text').map((_, x) => $(x).text().trim().toLowerCase()).get(),
