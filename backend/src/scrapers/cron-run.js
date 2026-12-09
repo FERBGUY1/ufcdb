@@ -15,7 +15,9 @@
  *           the last lines of output
  *   red     upcoming only: a card dated within MISSING_CARD_DAYS (ET) has no
  *           logged picks — counts as a failure
- *   orange  succeeded with a warning (ufcstats listing failed, Wikipedia fallback)
+ *   orange  succeeded with a warning ("! " lines: ufcstats listing failed ->
+ *           Wikipedia fallback; card fighters still without a sherdog_id).
+ *           Warnings are also listed on a red message.
  *   green   summary: weekly = events added, picks graded, validate, track record
  *           (toss-up rule from routes/trackRecord.js); upcoming = per card picks
  *           logged / voided
@@ -142,19 +144,20 @@ async function finish(code, timedOut, spawnError, out) {
   if (name === 'upcoming' && !spawnError && !timedOut) problems.push(...await missingCards());
   if (problems.length) ok = false;
 
+  const warn = lines.filter(l => /^! /.test(l)).map(l => l.slice(2));
   if (!ok) {
     const bad = lines.filter(l => /^\s*✗/.test(l)).map(l => l.trim());
     const tail = lines.filter(l => l.trim() && !/^full log:/.test(l)).slice(-12).join('\n');
     const body = [
       `🔴 **ufcdb ${name} FAILED** — ${day} (${status})`,
       ...problems.map(p => `⚠️ missing card — ${p}`),
+      ...warn.map(w => `⚠️ ${w}`),
       bad.length ? '```\n' + clip(bad.join('\n'), 700) + '\n```' : '',
       tail ? 'last output:\n```\n' + clip(tail, 700) + '\n```' : '',
       `full log: Railway → ufcdb-${name} → logs`,
     ];
     await notify(body.filter(Boolean).join('\n'));
   } else {
-    const warn = lines.filter(l => /^! /.test(l)).map(l => l.slice(2));
     const summary = name === 'weekly' ? await weeklySummary(lines) : upcomingSummary(lines);
     await notify([`${warn.length ? '🟠' : '🟢'} **ufcdb ${name}** — ${day}`, ...warn.map(w => `⚠️ ${w}`), summary].join('\n'));
   }

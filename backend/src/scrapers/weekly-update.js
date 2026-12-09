@@ -22,7 +22,9 @@
  *      sherdog-pro-records.js + sherdog-history.js (Sherdog profile and fight
  *      history for new fighters; the predictor trains on the exact pre-UFC
  *      record, training-only; card fighters still without a sherdog_id are looked up
- *      by id, since debutants created by backfill-event.js already carry a pro record)
+ *      by id, since debutants created by backfill-event.js already carry a pro record;
+ *      that pass falls back to last name + birth date, and any card fighter still
+ *      without a sherdog_id is printed as a "!" warning -> orange Discord post)
  *      -> computeGlickoRatings.js (unified Glicko-2 replay -> glicko_ratings table, the
  *      serving source of model-v8's glicko_scaled) -> grade-predictions.js -> validate.js. These still run when a later event
  *      was unclean, so the events that did land are never left half-processed.
@@ -48,6 +50,7 @@ const { spawnSync } = require('child_process');
 const { chromium } = require('playwright-core');
 const cheerio = require('cheerio');
 const supabase = require('../db/client');
+const { cardFightersWithoutSherdog } = require('./sherdog-pro-records');
 
 const DRY = process.argv.includes('--dry-run');
 const SINCE = (() => { const i = process.argv.indexOf('--since'); return i > -1 ? process.argv[i + 1] : null; })();
@@ -266,6 +269,17 @@ async function main() {
     r = run(['src/scrapers/sherdog-pro-records.js', '--ids', noSherdog.join(',')]);
     m = lastMatch(r.out, /Updated:\s+(\d+)[\s\S]*?No match:\s+(\d+)[\s\S]*?Mismatch:\s+(\d+)[\s\S]*?Failed:\s+(\d+)/);
     step('sherdog-pro-records --ids', m ? `${noSherdog.length} card fighters without a sherdog_id: ${m[1]} matched, ${m[2]} no match, ${m[3]} mismatch, ${m[4]} failed` : `exit ${r.status}, no completion line`, r.status === 0 && !!m && m[4] === '0');
+    r.out.split('\n').filter(l => /FALLBACK MATCH|NO MATCH|SKIP \(record/.test(l)).forEach(l => log(`  ${l.trim()}\n`));
+  }
+  // Warn (orange in Discord, not a failure) about card fighters still unlinked:
+  // their pro record / Sherdog history stay missing until someone sets sherdog_id.
+  try {
+    for (const { ev, eventId } of applied) {
+      const miss = await cardFightersWithoutSherdog([eventId]);
+      if (miss.length) console.log(`! no sherdog_id — ${ev.date} ${ev.name}: ${miss.map(f => f.name).join(', ')}`);
+    }
+  } catch (e) {
+    console.log(`! no sherdog_id check failed: ${e.message}`);
   }
 
   r = run(['src/scrapers/sherdog-history.js']);

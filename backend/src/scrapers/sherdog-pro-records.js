@@ -14,6 +14,13 @@
  *   backfill-event.js fills pro_* from the ufcstats record when it creates a
  *   debutant, so the default (pro_wins IS NULL) never reaches them and they never
  *   get a sherdog_id; upcoming-cards.js and weekly-update.js pass the new ids here.
+ *   When the exact-name search misses, --ids mode falls back to a last-name
+ *   search confirmed by birth date (searchByLastNameDob): Sherdog often
+ *   transliterates or lengthens first names ("Mehemmedali" for Mahammadali,
+ *   "Christopher" for Chris). Exactly one surname candidate must share the
+ *   fighter's date_of_birth; no DOB on file, zero or several hits -> no match.
+ *   Only --ids (the card fighters) uses it, so the full no-record sweep stays
+ *   at human pace.
  *
  * Run: node src/scrapers/sherdog-pro-records.js [--dry-run] [--limit N] [--ids ID,...]
  */
@@ -113,6 +120,80 @@ async function searchSherdog(firstName, lastName) {
   return null;
 }
 
+// ── last-name + birth-date fallback (--ids only) ────────────────────────────
+const FALLBACK_MAX_PAGES = 5;     // 20 rows per page, alphabetical by full name
+const FALLBACK_MAX_PROFILES = 8;  // candidate profiles fetched per fighter
+const MON = { jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06', jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12' };
+const normWords = s => (s || '').toLowerCase().replace(/[łŁ]/g, 'l').normalize('NFD').replace(/[̀-ͯ]/g, '')
+  .split(/[\s-]+/).map(w => w.replace(/[^a-z]/g, '')).filter(Boolean);
+
+// Profile birth date: <span itemprop="birthDate">Aug 5, 2004</span> -> "2004-08-05"
+function sherdogDob(html) {
+  const $ = cheerio.load(html);
+  const t = $('[itemprop="birthDate"]').first().text().trim();
+  const m = t.match(/^([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),\s*(\d{4})$/);
+  return m && MON[m[1].toLowerCase()] ? `${m[3]}-${MON[m[1].toLowerCase()]}-${m[2].padStart(2, '0')}` : null;
+}
+
+// Last-name search, confirmed by birth date. Returns { url, name } only when
+// exactly one surname candidate's Sherdog birth date equals f.date_of_birth;
+// otherwise { url: null, note }.
+async function searchByLastNameDob(f) {
+  if (!f.date_of_birth) return { url: null, note: 'no date_of_birth on file' };
+  const lastWords = normWords(f.last_name);
+  if (!lastWords.length) return { url: null, note: 'no last name' };
+  const initial = (normWords(f.first_name)[0] || '')[0];
+  const query = encodeURIComponent(f.last_name);
+  const rows = [];
+  for (let p = 1; p <= FALLBACK_MAX_PAGES; p++) {
+    await sleep(DELAY);
+    const page = [];
+    try {
+      const { data } = await http.get(`https://www.sherdog.com/stats/fightfinder?SearchTxt=${query}&type=fighter&page=${p}`);
+      const $ = cheerio.load(data);
+      $('table[class*="fightfinder_result"]').first().find('a[href*="/fighter/"]').each((_, a) => {
+        page.push({ name: $(a).text().trim(), href: $(a).attr('href') });
+      });
+    } catch { break; }
+    rows.push(...page);
+    if (page.length < 20) break;
+  }
+  const sameInitial = r => (normWords(r.name)[0] || '')[0] === initial;
+  const cands = rows.filter(r => { const w = normWords(r.name); return lastWords.every(x => w.includes(x)); })
+    .sort((a, b) => sameInitial(b) - sameInitial(a))
+    .slice(0, FALLBACK_MAX_PROFILES);
+  const hits = [];
+  for (const c of cands) {
+    await sleep(DELAY);
+    try {
+      const { data } = await http.get(`https://www.sherdog.com${c.href}`);
+      if (sherdogDob(data) === f.date_of_birth) hits.push(c);
+    } catch { /* unreachable profile: not a hit */ }
+  }
+  if (hits.length === 1) return { url: `https://www.sherdog.com${hits[0].href}`, name: hits[0].name };
+  return { url: null, note: hits.length
+    ? `${hits.length} candidates share the birth date (${hits.map(h => h.name).join(', ')})`
+    : `no birth-date match among ${cands.length} surname candidate${cands.length === 1 ? '' : 's'}` };
+}
+
+// Fighters on these events' cards with no sherdog_id -> [{ id, name }], by name
+async function cardFightersWithoutSherdog(eventIds) {
+  const ids = new Set();
+  for (const eventId of eventIds) {
+    const { data, error } = await supabase.from('fights').select('fighter1_id, fighter2_id').eq('event_id', eventId);
+    if (error) throw new Error(`DB error: ${error.message}`);
+    for (const f of data || []) [f.fighter1_id, f.fighter2_id].filter(Boolean).forEach(x => ids.add(x));
+  }
+  const all = [...ids], out = [];
+  for (let i = 0; i < all.length; i += 100) {
+    const { data, error } = await supabase.from('fighters').select('id, first_name, last_name')
+      .is('sherdog_id', null).in('id', all.slice(i, i + 100));
+    if (error) throw new Error(`DB error: ${error.message}`);
+    out.push(...(data || []).map(f => ({ id: f.id, name: `${f.first_name || ''} ${f.last_name || ''}`.trim() })));
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
 // Pro record from the profile header:
 //   <div class="winsloses-holder">
 //     <div class="winloses win"><span>Wins</span><span>24</span></div>
@@ -152,7 +233,7 @@ async function fetchTargets() {
   if (IDS) {
     for (let i = 0; i < IDS.length; i += 100) {
       const { data, error } = await supabase.from('fighters')
-        .select('id, first_name, last_name, sherdog_id, wins, losses, draws, no_contests')
+        .select('id, first_name, last_name, sherdog_id, date_of_birth, wins, losses, draws, no_contests')
         .in('id', IDS.slice(i, i + 100));
       if (error) throw new Error(`DB error: ${error.message}`);
       all.push(...(data || []));
@@ -207,9 +288,14 @@ async function main() {
     if (!profileUrl) {
       await sleep(DELAY);
       profileUrl = await searchSherdog(f.first_name, f.last_name);
+      if (!profileUrl && IDS) {
+        const fb = await searchByLastNameDob(f);
+        if (fb.url) console.log(`  FALLBACK MATCH: ${name} -> ${fb.name} (last name + birth date ${f.date_of_birth})  ${fb.url}`);
+        else console.log(`  NO MATCH: ${name} — exact name missed; last-name fallback: ${fb.note}`);
+        profileUrl = fb.url;
+      }
       if (!profileUrl) {
         noMatch++;
-        if (IDS) console.log(`  NO MATCH: ${name}`);
         continue;
       }
     }
@@ -268,4 +354,4 @@ async function main() {
 
 if (require.main === module) main().catch(console.error);
 
-module.exports = { searchSherdog, scrapeProRecord };
+module.exports = { searchSherdog, scrapeProRecord, searchByLastNameDob, cardFightersWithoutSherdog };

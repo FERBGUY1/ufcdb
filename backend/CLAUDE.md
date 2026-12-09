@@ -90,7 +90,7 @@ Run `fix-fighter-records.js` after any bulk fight insert/delete to resync UFC re
 
 ### `src/scrapers/upcoming-cards.js` — Scheduled cards + prediction log (manual)
 - **Source**: ufcstats upcoming listing; Wikipedia (List of UFC events + event pages) if ufcstats fails or `--wiki`
-- **Per event**: `backfill-event.js --upcoming` dry run → apply only if clean (same rules as weekly: no abort/conflict/VARIANT/suspect create, count matches) → `sherdog-pro-records.js --ids` for created debutants → `log-predictions.js --void-missing`
+- **Per event**: `backfill-event.js --upcoming` dry run → apply only if clean (same rules as weekly: no abort/conflict/VARIANT/suspect create, count matches) → `sherdog-pro-records.js --ids` for every card fighter without a `sherdog_id` (a miss is a `!` warning, not a failure) → `log-predictions.js --void-missing`
 - **Flags**: `--apply` · `--days N` (default 14) · `--ufc-id ID[,ID]` · `--wiki` · `--no-log`
 - Re-run whenever a card changes: new bouts are inserted and logged, bouts that left are deleted and their picks voided, locked picks are untouched
 
@@ -133,6 +133,7 @@ Run `fix-fighter-records.js` after any bulk fight insert/delete to resync UFC re
 - **Guard**: skips fighters whose Sherdog record is smaller than their UFC record (wrong-profile signal)
 - **Flags**: `--dry-run` · `--limit N`
 - **`--ids ID,ID`**: exactly these fighters even when `pro_wins` is set — backfill-event.js fills `pro_*` from ufcstats for debutants, so the default pass never gives them a `sherdog_id`
+- **Fallback (`--ids` only)**: when the exact-name search misses, `searchByLastNameDob` searches the last name (≤ 5 result pages, ≤ 8 profiles, first-initial matches first) and accepts only when exactly one candidate's Sherdog birth date equals `date_of_birth` (Mehemmedali/Mahammadali Osmanli, Christopher/Chris Ewert). The wrong-profile guard still applies. Not used by the full sweep (human pace). Card fighters still unlinked are printed by weekly and upcoming as `! no sherdog_id — <date> <event>: names` → orange Discord post (`cardFightersWithoutSherdog`). Surname spelling variants (e.g. Lorenco/Lourenço) are not covered — set `sherdog_id` by hand
 - **Requires**: `src/db/migrations/2026-06-10-add-pro-record.sql` run in Supabase SQL editor
 
 ### `src/scrapers/fix-fighter-records.js` — Resync UFC record stats

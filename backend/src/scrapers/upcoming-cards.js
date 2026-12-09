@@ -13,8 +13,10 @@
  *      Not clean -> that event is reported and skipped; the rest still run.
  *   3. --apply: backfill-event.js --upcoming --apply (with --title / --interim
  *      from the ufcstats belt bouts; fix-bout-order.js sets card_position from
- *      Wikipedia), then sherdog-pro-records.js --ids <new fighters> (Sherdog pro
- *      record + sherdog_id), then log-predictions.js --void-missing (locks the
+ *      Wikipedia), then sherdog-pro-records.js --ids <every card fighter without
+ *      a sherdog_id> (Sherdog pro record + sherdog_id; exact name, then last name
+ *      + birth date); fighters still unlinked are printed as a "!" warning (orange
+ *      in Discord, not a failure), then log-predictions.js --void-missing (locks the
  *      first pick per bout; picks whose matchup left the card are voided).
  *
  * Source: the ufcstats upcoming listing. If it cannot be fetched (or --wiki),
@@ -38,6 +40,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { chromium } = require('playwright-core');
+const { cardFightersWithoutSherdog } = require('./sherdog-pro-records');
 const cheerio = require('cheerio');
 
 const arg = name => { const i = process.argv.indexOf(name); return i > -1 ? process.argv[i + 1] : null; };
@@ -186,13 +189,23 @@ async function main() {
     console.log(`  ✓ card synced: ${a.finalCount}/${a.sourceCount} bouts, null card_position: ${bos(a.nullCardPosition)}`);
     if (a.finalCount !== a.sourceCount) failed = true;
 
-    if ((a.createdIds || []).length) {
-      const r = run(['src/scrapers/sherdog-pro-records.js', '--ids', a.createdIds.join(',')]);
-      const m = r.out.match(/Updated:\s+(\d+)[\s\S]*?No match:\s+(\d+)[\s\S]*?Mismatch:\s+(\d+)[\s\S]*?Failed:\s+(\d+)/);
-      const ok = r.status === 0 && m && m[2] === '0' && m[3] === '0' && m[4] === '0';
-      if (!ok) failed = true;
-      console.log(`  ${ok ? '✓' : '✗'} Sherdog: ${m ? `${m[1]} of ${a.createdIds.length} new fighters matched, ${m[2]} no match, ${m[3]} mismatch, ${m[4]} failed` : `exit ${r.status}`}`);
-      r.out.split('\n').filter(l => /NO MATCH|SKIP|ERROR/.test(l)).forEach(l => console.log(`    ${l.trim()}`));
+    // Every card fighter without a sherdog_id (debutants created above, and older
+    // rows that were never linked). A miss is a warning, not a failure: the card
+    // and its picks are fine, only the training-side Sherdog data is missing.
+    try {
+      const unlinked = await cardFightersWithoutSherdog([a.eventId]);
+      if (unlinked.length) {
+        const r = run(['src/scrapers/sherdog-pro-records.js', '--ids', unlinked.map(f => f.id).join(',')]);
+        const m = r.out.match(/Updated:\s+(\d+)[\s\S]*?No match:\s+(\d+)[\s\S]*?Mismatch:\s+(\d+)[\s\S]*?Failed:\s+(\d+)/);
+        const ok = r.status === 0 && m && m[4] === '0';
+        if (!ok) failed = true;
+        console.log(`  ${ok ? '✓' : '✗'} Sherdog: ${m ? `${m[1]} of ${unlinked.length} unlinked card fighters matched, ${m[2]} no match, ${m[3]} mismatch, ${m[4]} failed` : `exit ${r.status}`}`);
+        r.out.split('\n').filter(l => /FALLBACK MATCH|NO MATCH|SKIP|ERROR/.test(l)).forEach(l => console.log(`    ${l.trim()}`));
+        const still = await cardFightersWithoutSherdog([a.eventId]);
+        if (still.length) console.log(`! no sherdog_id — ${ev.date} ${ev.name}: ${still.map(f => f.name).join(', ')}`);
+      }
+    } catch (e) {
+      console.log(`! no sherdog_id check failed for ${ev.date} ${ev.name}: ${e.message}`);
     }
 
     if (NO_LOG) continue;
