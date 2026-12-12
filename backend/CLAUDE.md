@@ -87,6 +87,7 @@ Run `fix-fighter-records.js` after any bulk fight insert/delete to resync UFC re
 ### `src/scrapers/backfill-event.js` — Single-event backfill from ufcstats
 - **Flags**: `--ufc-id ID` · `--apply` · `--title "0,3"` · `--new-fighter ID[,ID]` (create a verified same-name namesake; slug gets `-2`, `-3`, ...) · `--summary-json PATH` · `--skip-results` · `--interim "1"` · `--upcoming` (scheduled card: syncs kept bouts' weight class / title flags / `time_format`, 5 rounds for bo0 and title bouts; no results, no is_complete) · `--source-json PATH` (with --upcoming; Wikipedia card, fighters matched by name only, never created)
 - ufcstats shows belt icons on TUF / Road to UFC tournament finals too; the dry run reads each belt bout's page title and only counts "UFC … Title Bout"
+- Completed cards also take ufcstats' weight class for kept rows ("kept-row sync" in the plan) — a missed weight after the last upcoming sync becomes Catch Weight; an unrecognised class keeps the DB value. Title flags on completed cards are still only ever raised
 
 ### `src/scrapers/upcoming-cards.js` — Scheduled cards + prediction log (manual)
 - **Source**: ufcstats upcoming listing; Wikipedia (List of UFC events + event pages) if ufcstats fails or `--wiki`

@@ -617,18 +617,21 @@ async function main() {
     console.log(`  title-flag updates on kept rows (${titleUpdates.length}):`);
     titleUpdates.forEach(p => console.log(`    ${p.dbf.id.slice(0, 8)}  bo=${p.pageIdx}  is_title_fight -> true`));
   }
-  const syncUpdates = !UPCOMING ? [] : pairing.filter(p => p.dbf).map(p => {
+  // Both kinds of card take ufcstats' weight class for kept rows (a missed weight after
+  // the last upcoming sync turns into a catchweight); an unrecognised class keeps the
+  // DB value. Only upcoming cards also sync title flags and time_format.
+  const syncUpdates = pairing.filter(p => p.dbf).map(p => {
     const wc = wcByNorm[norm(p.row.wc)];
-    const want = {
-      weight_class_id: wc ? wc.id : p.dbf.weight_class_id,
+    const want = { weight_class_id: wc ? wc.id : p.dbf.weight_class_id };
+    if (UPCOMING) Object.assign(want, {
       is_title_fight: isTitleBo(p.pageIdx),
       is_interim_title: INTERIM_BOS.includes(p.pageIdx),
       time_format: timeFormatFor(p.pageIdx),
-    };
+    });
     const set = Object.fromEntries(Object.entries(want).filter(([k, v]) => (p.dbf[k] ?? null) !== v));
     return { p, set };
   }).filter(u => Object.keys(u.set).length);
-  if (UPCOMING) {
+  if (UPCOMING || syncUpdates.length) {
     console.log(`  kept-row sync (${syncUpdates.length}):`);
     syncUpdates.forEach(({ p, set }) => console.log(`    ${p.dbf.id.slice(0, 8)}  bo=${p.pageIdx}  ${Object.entries(set).map(([k, v]) => `${k} ${JSON.stringify(p.dbf[k] ?? null)} -> ${JSON.stringify(v)}`).join(', ')}`));
   }
