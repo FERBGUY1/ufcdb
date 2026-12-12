@@ -300,17 +300,26 @@ async function main() {
   // ufcstats puts the belt icon on TUF / Road to UFC tournament finals too, so a belt
   // only counts once the bout page title reads "UFC ... Title Bout" (no "Tournament").
   // Interim belts are reported separately: this script sets is_title_fight only.
-  summary.interimBouts = []; summary.tournamentBouts = [];
+  // The BMF belt counts as a title bout here (is_title_fight, 5 rounds) and is also
+  // listed in bmfBouts. Champion flags never come from is_title_fight: rankings.js
+  // sets them from the UFC.com rankings page, which has no BMF entry.
+  summary.interimBouts = []; summary.tournamentBouts = []; summary.bmfBouts = [];
   for (let i = 0; i < card.length; i++) {
     if (!card[i].title) continue;
     await sleep(DELAY);
     const $f = cheerio.load(await get(`${BASE}/fight-details/${card[i].fightId}`));
     const label = $f('.b-fight-details__fight-title').first().text().replace(/\s+/g, ' ').trim();
     const kind = /tournament/i.test(label) || !/^UFC\b.*Title Bout$/i.test(label) ? 'tournament'
-      : /interim/i.test(label) ? 'interim' : 'title';
-    console.log(`  belt on bo${i}: "${label}" -> ${kind}`);
-    (kind === 'title' ? summary.titleBouts : kind === 'interim' ? summary.interimBouts : summary.tournamentBouts).push(i);
+      : /interim/i.test(label) ? 'interim' : /\bBMF\b/i.test(label) ? 'bmf' : 'title';
+    console.log(`  belt on bo${i}: "${label}" -> ${kind === 'bmf' ? 'title (BMF: 5 rounds, not a division belt)' : kind}`);
+    if (kind === 'bmf') summary.bmfBouts.push(i);
+    (kind === 'title' || kind === 'bmf' ? summary.titleBouts : kind === 'interim' ? summary.interimBouts : summary.tournamentBouts).push(i);
   }
+  // Upcoming cards follow the source. Without --title / --interim, plan with the bouts
+  // ufcstats marks, which is what upcoming-cards.js passes to the apply run; otherwise
+  // the dry run shows title bouts losing their flag.
+  if (UPCOMING && !process.argv.includes('--title')) TITLE_BOS.push(...summary.titleBouts);
+  if (UPCOMING && !process.argv.includes('--interim')) INTERIM_BOS.push(...summary.interimBouts);
   const unusedNew = NEW_FIGHTERS.filter(id => !card.some(r => r.fighters.some(f => f.ufcId === id)));
   if (unusedNew.length) { console.error(`ABORT: --new-fighter id(s) not on this card: ${unusedNew.join(', ')}`); process.exit(1); }
 
@@ -627,7 +636,7 @@ async function main() {
   if (TITLE_BOS.length) console.log(`  --title bout_orders: ${TITLE_BOS.join(', ')}`);
   if (INTERIM_BOS.length) console.log(`  --interim bout_orders: ${INTERIM_BOS.join(', ')}`);
   const bos = a => (a.length ? a.map(i => 'bo' + i).join(', ') : 'none');
-  console.log(`  ufcstats UFC title bouts: ${bos(summary.titleBouts)}  |  interim: ${bos(summary.interimBouts)}  |  tournament finals (not flagged): ${bos(summary.tournamentBouts)}`);
+  console.log(`  ufcstats UFC title bouts: ${bos(summary.titleBouts)}${(summary.bmfBouts || []).length ? ` (BMF: ${bos(summary.bmfBouts)})` : ''}  |  interim: ${bos(summary.interimBouts)}  |  tournament finals (not flagged): ${bos(summary.tournamentBouts)}`);
   const finalCount = dbFights.length - stale.length + inserts.length;
   summary.finalCount = finalCount;
   console.log(`  final card: ${dbFights.length} - ${stale.length} + ${inserts.length} = ${finalCount} rows, bout_order 0..${card.length - 1}${finalCount !== card.length ? '  *** MISMATCH vs source ' + card.length + ' ***' : ''}`);

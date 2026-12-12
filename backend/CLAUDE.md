@@ -676,3 +676,9 @@ division and the method/round inputs all follow the cutoff (`sideFeatures` with 
   exempt from the 10/min predict limiter. **Backlog**: two-step narrative loading (return the numbers at once, fetch the
   breakdown in a second request — also speeds up uncached normal predictions) + a faster narrative model (measured on the same
   prompt: Opus 5.5 ~12 s, Sonnet 5.5 ~10 s, Haiku 5.5 ~7 s but much thinner; Opus 4.8 kept for now, user decision).
+
+---
+
+## Backlog
+
+- BMF marker on the fights table so BMF wins don't count as title wins in predictor features. `backfill-event.js` flags BMF bouts `is_title_fight` (5 rounds, listed as `bmfBouts` in the summary), so today a BMF win reads as a title win in the predictor's "Title win" snapshot (age-penalty exemption), the fantasy 5-round default and `routes/predict.js markTitleKinds`. Champion flags are unaffected (`rankings.js` reads UFC.com rankings only).
