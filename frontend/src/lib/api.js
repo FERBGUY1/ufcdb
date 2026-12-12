@@ -40,6 +40,8 @@ export const getSnapshots = (slug) => api.get(`/predict/snapshots/${slug}`).then
 
 // ── RANKINGS ─────────────────────────────────────────────
 export const getTrackRecord = () => api.get('/track-record').then(r=>r.data);
+// One logged pick exactly as stored in prediction_log (banner on /predict?pick=<id>).
+export const getTrackRecordPick = (id) => api.get(`/track-record/pick/${id}`).then(r=>r.data);
 
 export const getAllRankings = ()       => api.get('/rankings/all').then(r=>r.data);
 export const getRankings   = (wc)     => api.get('/rankings', {params:{weight_class:wc}}).then(r=>r.data);

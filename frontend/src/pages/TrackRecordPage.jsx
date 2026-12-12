@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { getTrackRecord } from '../lib/api';
 
 // Every pick shown here was logged before the event (prediction_log) and never
@@ -84,7 +84,22 @@ function FighterName({ f, picked }) {
     : <span className={cls}>{f.name}</span>;
 }
 
+// Shareable link that re-runs the bout on /predict with the logged weight class
+// and rounds; `pick` makes that page show the locked pick above today's analysis.
+function pickPredictUrl(p) {
+  if (!p.fighter1.slug || !p.fighter2.slug) return null;
+  const q = new URLSearchParams({ f1: p.fighter1.slug, f2: p.fighter2.slug });
+  if (p.weight_class) q.set('wc', p.weight_class);
+  if (p.scheduled_rounds) q.set('rounds', String(p.scheduled_rounds));
+  q.set('pick', p.id);
+  return `/predict?${q}`;
+}
+
 function PickRow({ p }) {
+  const navigate = useNavigate();
+  const url = pickPredictUrl(p);
+  // Whole row opens the prediction; clicks on the fighter-profile links inside keep their own target.
+  const onRowClick = e => { if (url && !e.target.closest('a')) navigate(url); };
   const graded = p.status === 'hit' || p.status === 'miss';
   const st = graded && p.tossup ? { ...TOSSUP_STATUS, icon: STATUS[p.status].icon } : STATUS[p.status];
   const r = p.result;
@@ -92,7 +107,8 @@ function PickRow({ p }) {
     : p.status === 'void' ? (VOID_TEXT[p.void_reason] || 'Void')
     : `${r.winner_name} by ${r.method || '?'}${r.round ? `, R${r.round}${r.time ? ' ' + r.time : ''}` : ''}`;
   return (
-    <div className="flex flex-col md:flex-row md:items-center gap-2 md:gap-4 px-4 py-3 border-t border-white/[0.04]">
+    <div onClick={onRowClick}
+         className={`flex flex-col md:flex-row md:items-center gap-2 md:gap-4 px-4 py-3 border-t border-white/[0.04] ${url ? 'cursor-pointer hover:bg-white/[0.02] transition-colors' : ''}`}>
       <span className={`shrink-0 w-20 text-center text-[10px] font-bold tracking-widest rounded px-2 py-1 ${st.cls}`}>
         {st.icon} {st.label}
       </span>
@@ -105,6 +121,7 @@ function PickRow({ p }) {
           Pick: <span className="text-white/70">{p.pick.name}</span> {p.pick.win_pct.toFixed(1)}% · {p.pick.method} · {p.scheduled_rounds} rds
         </div>
         {p.note && <div className="text-[11px] italic text-white/40 mt-0.5">Note: {p.note}</div>}
+        {url && <Link to={url} className="inline-block text-[11px] text-gold/60 hover:text-gold mt-0.5">Re-run with today's model →</Link>}
       </div>
       <span className={`shrink-0 text-[10px] uppercase tracking-widest border rounded px-2 py-0.5 ${p.tossup ? CONF_STYLE.low : CONF_STYLE[p.confidence]}`}>
         {p.tossup ? 'Toss-up' : p.confidence}

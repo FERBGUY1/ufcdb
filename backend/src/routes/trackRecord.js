@@ -45,6 +45,53 @@ function metrics(rows) {
   };
 }
 
+async function weightClassSlugs() {
+  const { data, error } = await supabase.from('weight_classes').select('id, slug');
+  if (error) throw error;
+  return Object.fromEntries((data || []).map(w => [w.id, w.slug]));
+}
+
+// GET /api/track-record/pick/:id
+// One logged pick, exactly as stored, for the banner on /predict?pick=<id>.
+// Read-only: the Predict page re-runs today's model separately; nothing on that
+// path writes to prediction_log.
+router.get('/pick/:id', async (req, res, next) => {
+  try {
+    if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid pick id' });
+    const { data: r, error } = await supabase.from('prediction_log').select('*').eq('id', req.params.id).maybeSingle();
+    if (error) throw error;
+    if (!r) return res.status(404).json({ error: 'Pick not found' });
+    const wcSlug = await weightClassSlugs();
+    const num = v => (v == null ? null : parseFloat(v));
+    const nameOf = id => (id === r.fighter1_id ? r.fighter1_name : id === r.fighter2_id ? r.fighter2_name : null);
+    const winPct = num(r.predicted_win_pct);
+    res.json({
+      id: r.id,
+      event: { id: r.event_id, name: r.event_name, date: r.event_date },
+      fighter1: { id: r.fighter1_id, name: r.fighter1_name, win_pct: num(r.fighter1_win_pct) },
+      fighter2: { id: r.fighter2_id, name: r.fighter2_name, win_pct: num(r.fighter2_win_pct) },
+      pick: { id: r.predicted_winner_id, name: nameOf(r.predicted_winner_id), win_pct: winPct, method: r.predicted_method },
+      confidence: r.confidence,
+      tossup: winPct < TOSSUP_PCT,
+      tossup_pct: TOSSUP_PCT,
+      model_version: r.model_version,
+      logged_at: r.logged_at,
+      scheduled_rounds: r.scheduled_rounds,
+      weight_class: wcSlug[r.weight_class_id] || null,
+      is_title_fight: r.is_title_fight,
+      status: r.outcome === 'graded' ? (r.correct ? 'hit' : 'miss') : r.outcome === 'void' ? 'void' : 'pending',
+      void_reason: r.void_reason,
+      note: PICK_NOTES[r.id] || null,
+      result: r.outcome ? {
+        winner_name: nameOf(r.actual_winner_id), result: r.actual_result,
+        method: r.actual_method, round: r.actual_round, time: r.actual_time,
+      } : null,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/', async (req, res, next) => {
   try {
     const rows = [];
@@ -69,6 +116,7 @@ router.get('/', async (req, res, next) => {
       const { data } = await supabase.from('events').select('id, slug').in('id', eventIds.slice(i, i + 100));
       (data || []).forEach(e => { eventSlug[e.id] = e.slug; });
     }
+    const wcSlug = await weightClassSlugs();
 
     const graded = rows.filter(r => r.outcome === 'graded');
     const summary = {
@@ -110,6 +158,7 @@ router.get('/', async (req, res, next) => {
         confidence: r.confidence,
         tossup: isTossup(r),
         scheduled_rounds: r.scheduled_rounds,
+        weight_class: wcSlug[r.weight_class_id] || null,
         is_title_fight: r.is_title_fight,
         model_version: r.model_version,
         logged_at: r.logged_at,

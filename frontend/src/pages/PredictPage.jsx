@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { getPrediction, getSnapshots, search, fmtProRecord, getFighter } from '../lib/api';
+import { getPrediction, getSnapshots, search, fmtProRecord, getFighter, getTrackRecordPick } from '../lib/api';
 import StyleLabel from '../components/StyleLabel';
 import StyleMatchupLine from '../components/StyleMatchupLine';
 
@@ -18,10 +18,21 @@ const WEIGHT_CLASSES = [
   { slug: 'womens-flyweight',    name: "Women's Flyweight" },
   { slug: 'womens-bantamweight', name: "Women's Bantamweight" },
   { slug: 'womens-featherweight',name: "Women's Featherweight" },
+  { slug: 'catch-weight',        name: 'Catch Weight' },
 ];
+const PICK_ID_RE = /^[0-9a-f-]{36}$/i;
 
 export default function PredictPage() {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  // Opened from a Track Record pick (?pick=<prediction_log id>): the locked pick is
+  // shown above the result, read from the log by id (never from the URL), and
+  // snapshots stay Current — no fantasy, and nothing here writes to the log.
+  const [pickId, setPickId] = useState(() => {
+    const id = searchParams.get('pick');
+    return id && PICK_ID_RE.test(id) ? id : null;
+  });
+  const [loggedPick, setLoggedPick] = useState(null);
+  const [pickError, setPickError] = useState(null);
   const [f1, setF1] = useState(null);
   const [f2, setF2] = useState(null);
   const [weightClass, setWeightClass] = useState('');
@@ -36,10 +47,21 @@ export default function PredictPage() {
   const [error, setError] = useState(null);
   const isFantasyRequest = snap1.mode !== 'current' || snap2.mode !== 'current';
 
-  // Pre-load fighters from URL params and auto-predict if both present
+  // Pre-load fighters, weight class (?wc=<slug>) and rounds (?rounds=3|5) from URL
+  // params and auto-predict if both fighters are present.
   useEffect(() => {
     const slug1 = searchParams.get('f1') || searchParams.get('fighter1');
     const slug2 = searchParams.get('f2') || searchParams.get('fighter2');
+    const wcParam = searchParams.get('wc');
+    const wc = WEIGHT_CLASSES.some(w => w.slug === wcParam) ? wcParam : '';
+    const rParam = Number(searchParams.get('rounds'));
+    const rds = [3, 5].includes(rParam) ? rParam : null;
+    if (wc) setWeightClass(wc);
+    if (rds) setRounds(rds);
+    if (pickId) {
+      getTrackRecordPick(pickId).then(setLoggedPick)
+        .catch(e => setPickError(e.response?.status === 404 ? 'That logged pick was not found.' : 'Could not load the logged pick.'));
+    }
     if (!slug1 && !slug2) return;
 
     Promise.all([
@@ -50,13 +72,21 @@ export default function PredictPage() {
       if (fighter2) setF2(fighter2);
       if (fighter1 && fighter2) {
         setLoading(true); setError(null); setPrediction(null);
-        getPrediction(fighter1.slug, fighter2.slug, null, null)
+        getPrediction(fighter1.slug, fighter2.slug, wc || null, rds)
           .then(setPrediction)
           .catch(e => setError(e.response?.data?.error || 'Prediction failed. Try again.'))
           .finally(() => setLoading(false));
       }
     });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Any change to the matchup leaves pick mode: the analysis no longer re-runs the
+  // logged bout, so the banner and the now-stale URL params go.
+  const leavePickMode = () => {
+    if (!pickId) return;
+    setPickId(null); setLoggedPick(null); setPickError(null);
+    setSearchParams({}, { replace: true });
+  };
 
   const predict = async () => {
     if (!f1 || !f2) return;
@@ -89,13 +119,13 @@ export default function PredictPage() {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-4 items-start mb-5">
-        <FighterSelector label="Fighter 1" selected={f1} onSelect={setF1} onClear={() => { setF1(null); setSnap1({ mode: 'current' }); setPrediction(null); }}
-          snapshot={snap1} onSnapshot={s => { setSnap1(s); setPrediction(null); }} />
+        <FighterSelector label="Fighter 1" selected={f1} onSelect={f => { leavePickMode(); setF1(f); }} onClear={() => { leavePickMode(); setF1(null); setSnap1({ mode: 'current' }); setPrediction(null); }}
+          snapshot={snap1} onSnapshot={s => { setSnap1(s); setPrediction(null); }} showSnapshot={!pickId} />
         <div className="flex items-center justify-center pt-8">
           <span className="font-display text-3xl text-loss tracking-widest">VS</span>
         </div>
-        <FighterSelector label="Fighter 2" selected={f2} onSelect={setF2} onClear={() => { setF2(null); setSnap2({ mode: 'current' }); setPrediction(null); }}
-          snapshot={snap2} onSnapshot={s => { setSnap2(s); setPrediction(null); }} />
+        <FighterSelector label="Fighter 2" selected={f2} onSelect={f => { leavePickMode(); setF2(f); }} onClear={() => { leavePickMode(); setF2(null); setSnap2({ mode: 'current' }); setPrediction(null); }}
+          snapshot={snap2} onSnapshot={s => { setSnap2(s); setPrediction(null); }} showSnapshot={!pickId} />
       </div>
 
       {isFantasyRequest && (
@@ -112,7 +142,7 @@ export default function PredictPage() {
               <button
                 key={n}
                 type="button"
-                onClick={() => { setRounds(n); setPrediction(null); }}
+                onClick={() => { if (n !== shownRounds) { leavePickMode(); setRounds(n); setPrediction(null); } }}
                 className={`px-3 py-1 text-sm font-display tracking-widest transition-colors ${shownRounds === n ? 'bg-gold text-dark-DEFAULT' : 'text-white/50 hover:text-white'}`}
               >
                 {n}
@@ -125,7 +155,7 @@ export default function PredictPage() {
           <span className="text-[10px] tracking-[0.2em] text-white/30 uppercase">Weight Class</span>
           <select
             value={weightClass}
-            onChange={e => { setWeightClass(e.target.value); setPrediction(null); }}
+            onChange={e => { leavePickMode(); setWeightClass(e.target.value); setPrediction(null); }}
             className="bg-dark-3 border-none text-sm text-white/80 focus:outline-none cursor-pointer rounded"
           >
             <option value="" className="bg-dark-3 text-white">Auto (fighter's natural class)</option>
@@ -148,6 +178,13 @@ export default function PredictPage() {
         </button>
       </div>
 
+      {pickId && pickError && <div className="text-white/40 text-xs text-center mb-6">{pickError}</div>}
+      {pickId && loggedPick && f1 && f2 && (
+        loggedPick.fighter1.id === f1.id && loggedPick.fighter2.id === f2.id
+          ? <LoggedPickBanner pick={loggedPick} rounds={shownRounds} weightClass={weightClass} modelVersion={prediction?.model_version} />
+          : <div className="text-white/40 text-xs text-center mb-6">This link's fighters don't match the logged pick, so it is not shown.</div>
+      )}
+
       {error && <div className="text-red-400 text-sm text-center mb-6">{error}</div>}
 
       {loading && (
@@ -167,7 +204,56 @@ export default function PredictPage() {
   );
 }
 
-function FighterSelector({ label, selected, onSelect, onClear, snapshot, onSnapshot }) {
+// The pick as locked in prediction_log (values exactly as stored), above today's
+// re-run. Completed (or past-date) bouts get a leakage note: today's ratings and
+// stats may already contain this fight.
+const LOG_STATUS = {
+  hit:     { label: 'HIT',     cls: 'bg-green-500/15 text-green-400' },
+  miss:    { label: 'MISS',    cls: 'bg-red-500/15 text-red-400' },
+  void:    { label: 'VOID',    cls: 'bg-white/5 text-white/40' },
+  pending: { label: 'PENDING', cls: 'bg-gold/10 text-gold' },
+};
+const VOID_TEXT = { draw: 'Draw', no_contest: 'No contest', cancelled: 'Bout cancelled', matchup_changed: 'Opponent changed' };
+const todayET = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
+
+function LoggedPickBanner({ pick, rounds, weightClass, modelVersion }) {
+  const graded = pick.status === 'hit' || pick.status === 'miss';
+  const st = graded && pick.tossup ? { label: 'TOSS-UP', cls: 'bg-white/5 text-white/50' } : LOG_STATUS[pick.status];
+  const past = pick.status !== 'pending' || pick.event.date < todayET();
+  const fmtDate = d => new Date(d).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  const r = pick.result;
+  const outcome = pick.status === 'pending' ? 'Not yet fought'
+    : pick.status === 'void' ? (VOID_TEXT[pick.void_reason] || 'Void')
+    : r ? `${r.winner_name} by ${r.method || '?'}${r.round ? `, R${r.round}${r.time ? ' ' + r.time : ''}` : ''}` : '';
+  const differs = (pick.scheduled_rounds && rounds !== pick.scheduled_rounds) || ((pick.weight_class || '') !== (weightClass || ''));
+  return (
+    <div className="card p-5 mb-6 border-gold/30">
+      <div className="flex flex-wrap items-center gap-2 mb-3">
+        <span className="text-[10px] tracking-[0.3em] text-gold uppercase">Logged pick · locked</span>
+        <span className={`text-[10px] font-bold tracking-widest rounded px-2 py-0.5 ${st.cls}`}>{st.label}</span>
+        <Link to="/track-record" className="ml-auto text-[11px] text-white/40 hover:text-gold">Track Record →</Link>
+      </div>
+      <div className="text-sm">
+        <span className="text-white font-medium">{pick.pick.name}</span>
+        <span className="text-white/70"> {pick.pick.win_pct.toFixed(1)}% · {pick.pick.method} · </span>
+        <span className="text-white/70 capitalize">{pick.tossup ? 'toss-up' : `${pick.confidence} confidence`}</span>
+      </div>
+      <div className="text-xs text-white/40 mt-1">
+        {pick.fighter1.name} {pick.fighter1.win_pct.toFixed(1)}% vs {pick.fighter2.name} {pick.fighter2.win_pct.toFixed(1)}%
+        {' · '}model {pick.model_version} · logged {fmtDate(pick.logged_at)} · {pick.event.name} ({pick.event.date})
+      </div>
+      <div className="text-xs text-white/50 mt-1">Result: {outcome}</div>
+      {pick.note && <div className="text-[11px] italic text-white/40 mt-1">Note: {pick.note}</div>}
+      <div className="mt-3 pt-3 border-t border-white/[0.06] text-[11px] text-white/50 leading-relaxed">
+        <span className="text-white/80 font-medium">The analysis below is today's model{modelVersion ? ` (${modelVersion})` : ''}</span>, re-run now — not the logged pick, which never changes.
+        {past && <> Today's numbers may include data from after this {pick.status === 'void' && pick.void_reason === 'cancelled' ? 'bout\'s scheduled date' : 'fight, including its result'}.</>}
+        {differs && <span className="text-orange-300"> The rounds or weight class below differ from the logged bout ({pick.scheduled_rounds} rounds{pick.weight_class ? `, ${pick.weight_class}` : ''}).</span>}
+      </div>
+    </div>
+  );
+}
+
+function FighterSelector({ label, selected, onSelect, onClear, snapshot, onSnapshot, showSnapshot = true }) {
   const [q, setQ] = useState('');
   const [results, setResults] = useState([]);
   const [open, setOpen] = useState(false);
@@ -198,7 +284,7 @@ function FighterSelector({ label, selected, onSelect, onClear, snapshot, onSnaps
         </Link>
         <div className="text-xs text-white/40 mt-1">{fmtProRecord(selected)}</div>
         <StyleLabel slug={selected.slug} asOf={snapshot.date} className="block text-xs text-gold/70 mt-0.5" />
-        <SnapshotSelector fighter={selected} snapshot={snapshot} onChange={onSnapshot} />
+        {showSnapshot && <SnapshotSelector fighter={selected} snapshot={snapshot} onChange={onSnapshot} />}
         <button
           onClick={onClear}
           className="mt-4 flex items-center gap-1.5 mx-auto text-xs text-white/40 hover:text-red-400 transition-colors border border-white/10 hover:border-red-500/30 rounded-lg px-3 py-1.5"
