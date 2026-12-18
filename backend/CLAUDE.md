@@ -58,6 +58,8 @@ Denormalized record stats: `wins`, `losses`, `draws`, `no_contests` (UFC record 
 `career_wins` / `career_losses` include non-UFC bouts (sourced from Sherdog/Tapology).
 Run `fix-fighter-records.js` after any bulk fight insert/delete to resync UFC record fields.
 
+`aliases` (text[]) holds alternate names: married / legal / ring names and source spellings (Valesca Machado → Tina Black, Chookagian → Cerminara, Sherdog profile names). A trigger keeps `aliases_search` = lowercased, accent-stripped aliases; site search (`routes/fighterSearch.js`, used by `/api/search` and `/api/fighters?search=`) matches it. Migration `2026-12-18-fighter-aliases.sql`. When renaming a fighter or merging a duplicate, put the old name in `aliases`. Never add an alias that is another row's real name.
+
 ---
 
 ## Scrapers

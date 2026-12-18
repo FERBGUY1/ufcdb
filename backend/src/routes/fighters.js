@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const supabase = require('../db/client');
+const { nameFilter, withAliasFallback } = require('./fighterSearch');
 
 // GET /api/fighters
 // Query params: weight_class, status, stance, nationality, height_inches, reach_inches, search, page, limit, sort
@@ -25,6 +26,14 @@ router.get('/', async (req, res, next) => {
     const limitNum = Math.min(100, Math.max(1, parseInt(limitParam)));
     const offset = (pageNum - 1) * limitNum;
 
+    let wcId = null;
+    if (weight_class) {
+      // Look up weight class ID by slug for reliable filtering
+      const { data: wc } = await supabase.from('weight_classes').select('id').eq('slug', weight_class).single();
+      if (wc) wcId = wc.id;
+    }
+
+    const build = useAliases => {
     let query = supabase
       .from('fighters')
       .select(`
@@ -40,11 +49,7 @@ router.get('/', async (req, res, next) => {
       `, { count: 'exact' });
 
     // Filters
-    if (weight_class) {
-      // Look up weight class ID by slug for reliable filtering
-      const { data: wc } = await supabase.from('weight_classes').select('id').eq('slug', weight_class).single();
-      if (wc) query = query.eq('primary_weight_class_id', wc.id);
-    }
+    if (wcId) query = query.eq('primary_weight_class_id', wcId);
     if (status !== 'all') {
       query = query.eq('status', status);
     }
@@ -63,22 +68,7 @@ router.get('/', async (req, res, next) => {
     if (reach_inches) {
       query = query.eq('reach_inches', parseInt(reach_inches));
     }
-    if (search) {
-      const parts = search.trim().split(/\s+/);
-      if (parts.length >= 2) {
-        const first = parts[0];
-        const last  = parts.slice(1).join(' ');
-        query = query.or(
-          `and(first_name.ilike.%${first}%,last_name.ilike.%${last}%),` +
-          `and(first_name.ilike.%${last}%,last_name.ilike.%${first}%),` +
-          `nickname.ilike.%${search}%`
-        );
-      } else {
-        query = query.or(
-          `first_name.ilike.%${search}%,last_name.ilike.%${search}%,nickname.ilike.%${search}%`
-        );
-      }
-    }
+    if (search) query = query.or(nameFilter(search, useAliases));
 
     // Sort
     const validSorts = ['last_name', 'first_name', 'wins', 'rank', 'updated_at', 'ranked'];
@@ -94,8 +84,10 @@ router.get('/', async (req, res, next) => {
 
     // Pagination
     query = query.range(offset, offset + limitNum - 1);
+    return query;
+    };
 
-    const { data, error, count } = await query;
+    const { data, error, count } = await withAliasFallback(build);
     if (error) throw error;
 
     res.json({
