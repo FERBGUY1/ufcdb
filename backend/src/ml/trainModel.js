@@ -423,7 +423,7 @@ async function main() {
 }
 
 module.exports = {
-  loadAll, loadShortNotice, loadDwcs, loadSherdogHistory, hashFlip, sigmoid, trainLogistic, evaluate, buildDataset, sideFeatures, ufcResultsOnOrAfter, imputeWeightClass, scheduledRoundsOf,
+  noticeFor, SHORT_NOTICE_DAYS, loadAll, loadShortNotice, loadDwcs, loadSherdogHistory, hashFlip, sigmoid, trainLogistic, evaluate, buildDataset, sideFeatures, ufcResultsOnOrAfter, imputeWeightClass, scheduledRoundsOf,
   FIGHT_COLS, FIGHTER_COLS, MIN_PRIOR_STATS_FIGHTS, SPLIT_DATE, PRIOR_CUTOFF, TRAIN_CONFIG, TRAIN_MIN_PRIOR, TRAIN_FEATURES, MODEL_PATH,
 };
 

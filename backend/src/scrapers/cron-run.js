@@ -3,6 +3,11 @@
  *
  *   weekly    -> weekly-update.js             (ufcdb-weekly, Mon + Thu)
  *   upcoming  -> upcoming-cards.js --apply    (ufcdb-upcoming, daily)
+ *   upcoming-fightweek -> upcoming-cards.js --apply --fight-week
+ *                (ufcdb-upcoming-fightweek, every 3 h Thu-Sat UTC except 12:00, when the
+ *                daily job runs; two syncs of one card at once could double-insert bouts).
+ *                Posts to Discord only when something happened: a failure, a "!"
+ *                warning, or a pick logged / voided. Same summary as upcoming.
  *
  * Streams the job's one-line-per-step output. Both jobs write their full child
  * output to a log in the OS temp dir, which is gone once the container exits, so
@@ -19,8 +24,9 @@
  *           Wikipedia fallback; card fighters still without a sherdog_id).
  *           Warnings are also listed on a red message.
  *   green   summary: weekly = events added, picks graded, validate, track record
- *           (toss-up rule from routes/trackRecord.js); upcoming = per card picks
- *           logged / voided
+ *           (toss-up rule from routes/trackRecord.js; late-replacement picks' record
+ *           on its own line once any is graded); upcoming = per card picks logged /
+ *           voided, plus one line per late-replacement pick
  * Exits 1 on any red.
  *
  * Flags: --no-notify   print the message instead of posting it
@@ -37,6 +43,7 @@ const { TOSSUP_PCT } = require('../routes/trackRecord');
 const JOBS = {
   weekly: { args: ['src/scrapers/weekly-update.js'], limitMin: 180 },
   upcoming: { args: ['src/scrapers/upcoming-cards.js', '--apply'], limitMin: 60 },
+  'upcoming-fightweek': { args: ['src/scrapers/upcoming-cards.js', '--apply', '--fight-week'], limitMin: 45, quiet: true },
 };
 const LOG_TAIL_LINES = 300;
 const MISSING_CARD_DAYS = 7;
@@ -67,16 +74,22 @@ async function notify(content) {
 // ── summaries ───────────────────────────────────────────────────────────────
 async function trackRecord() {
   const rows = [];
+  let cols = 'predicted_win_pct, correct, replacement_fighter_id';
   for (let page = 0; ; page++) {
-    const { data, error } = await supabase.from('prediction_log').select('predicted_win_pct, correct')
+    let { data, error } = await supabase.from('prediction_log').select(cols)
       .eq('outcome', 'graded').range(page * 1000, (page + 1) * 1000 - 1);
+    if (error && error.code === '42703' && cols.includes('replacement')) { cols = 'predicted_win_pct, correct'; page--; continue; } // before the 2026-12-18 migration
     if (error) return `track record unavailable (${error.message})`;
     rows.push(...data);
     if (data.length < 1000) break;
   }
-  const scored = rows.filter(r => r.predicted_win_pct >= TOSSUP_PCT);
-  const won = scored.filter(r => r.correct).length;
-  return `track record ${won}–${scored.length - won} (+${rows.length - scored.length} toss-ups)`;
+  const line = (rs, label) => {
+    const scored = rs.filter(r => r.predicted_win_pct >= TOSSUP_PCT);
+    const won = scored.filter(r => r.correct).length;
+    return `${label} ${won}–${scored.length - won} (+${rs.length - scored.length} toss-ups)`;
+  };
+  const late = rows.filter(r => r.replacement_fighter_id);
+  return [line(rows, 'track record'), ...(late.length ? [line(late, 'late-replacement picks')] : [])].join('\n');
 }
 
 async function weeklySummary(lines) {
@@ -95,18 +108,21 @@ function upcomingSummary(lines) {
   const cards = [];
   for (const l of lines) {
     const head = l.match(/^■ (\d{4}-\d{2}-\d{2}) (.+?) \[/);
-    if (head) { cards.push({ date: head[1], name: head[2], picks: null, bad: false }); continue; }
+    if (head) { cards.push({ date: head[1], name: head[2], picks: null, bad: false, late: [] }); continue; }
     const card = cards[cards.length - 1];
     if (!card) continue;
     const p = l.match(/predictions: (\d+) logged, (\d+) already logged\/skipped, (\d+) voided/);
     if (p) card.picks = { logged: +p[1], kept: +p[2], voided: +p[3] };
     if (/^\s*✗/.test(l)) card.bad = true;
+    const lr = l.match(/^\s*late replacement pick: bo\s*\d+ (.+)$/);
+    if (lr) card.late.push(lr[1]);
   }
   if (!cards.length) return 'no cards in the window';
   const tot = cards.reduce((t, c) => t + (c.picks ? c.picks.logged : 0), 0);
   const voided = cards.reduce((t, c) => t + (c.picks ? c.picks.voided : 0), 0);
   return [`${cards.length} card${cards.length > 1 ? 's' : ''} synced · ${tot} picks logged · ${voided} voided`,
-    ...cards.map(c => `• ${c.date.slice(5)} ${c.name}: ${c.bad ? 'NOT synced' : c.picks ? `${c.picks.logged} new, ${c.picks.kept} locked${c.picks.voided ? `, ${c.picks.voided} voided` : ''}` : 'synced, picks not logged'}`)].join('\n');
+    ...cards.flatMap(c => [`• ${c.date.slice(5)} ${c.name}: ${c.bad ? 'NOT synced' : c.picks ? `${c.picks.logged} new, ${c.picks.kept} locked${c.picks.voided ? `, ${c.picks.voided} voided` : ''}` : 'synced, picks not logged'}`,
+      ...c.late.map(x => `   ↳ late replacement: ${x}`)])].join('\n');
 }
 
 // Cards in the DB dated (today, today + MISSING_CARD_DAYS] in ET with no logged pick.
@@ -157,6 +173,8 @@ async function finish(code, timedOut, spawnError, out) {
       `full log: Railway → ufcdb-${name} → logs`,
     ];
     await notify(body.filter(Boolean).join('\n'));
+  } else if (job.quiet && !warn.length && !lines.some(l => /predictions: (?:[1-9]\d* logged|\d+ logged, \d+ already logged\/skipped, [1-9])/.test(l))) {
+    console.log('quiet run: nothing logged or voided, no warnings — no Discord post');
   } else {
     const summary = name === 'weekly' ? await weeklySummary(lines) : upcomingSummary(lines);
     await notify([`${warn.length ? '🟠' : '🟢'} **ufcdb ${name}** — ${day}`, ...warn.map(w => `⚠️ ${w}`), summary].join('\n'));

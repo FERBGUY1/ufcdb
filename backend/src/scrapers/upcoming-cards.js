@@ -30,9 +30,19 @@
  * never creates fighters (no ufcstats identity to check against) and sets no
  * title flags; an unknown fighter stops that event for manual handling.
  *
+ * Pick cutoff: the ufc.com events listing gives each card's first segment start
+ * (ufc-start-times.js); after a clean apply it is stored as events.first_bout_at, and
+ * log-predictions.js + the prediction_log trigger close picks at that moment. A card
+ * dated today (ET) is synced only while its first bout is still ahead; with no start
+ * time it is skipped on fight day (the old rule). A failed ufc.com fetch is a "!".
+ *
+ * Fight week (--fight-week, the 3-hourly Thu-Sat cron): only events within
+ * FIGHT_WEEK_DAYS, and each card is compared with Wikipedia's — a bout on one and not
+ * the other is a "!" warning (Wikipedia often has a replacement before ufcstats).
+ *
  * Flags: --apply              write (default: dry run, nothing written)
- *        --days N             events dated tomorrow .. today+N, ET (default 14;
- *                             a card is never synced or picked on fight day)
+ *        --days N             events dated today .. today+N, ET (default 14)
+ *        --fight-week         events dated today .. today+FIGHT_WEEK_DAYS + the card check
  *        --ufc-id ID[,ID]     only these ufcstats events (ignores --days)
  *        --wiki               use the Wikipedia fallback even if ufcstats works
  *        --no-log             sync cards only, do not log predictions
@@ -53,7 +63,9 @@ const arg = name => { const i = process.argv.indexOf(name); return i > -1 ? proc
 const APPLY = process.argv.includes('--apply');
 const FORCE_WIKI = process.argv.includes('--wiki');
 const NO_LOG = process.argv.includes('--no-log');
-const DAYS = parseInt(arg('--days') || '14', 10);
+const FIGHT_WEEK = process.argv.includes('--fight-week');
+const FIGHT_WEEK_DAYS = 3;
+const DAYS = parseInt(arg('--days') || (FIGHT_WEEK ? String(FIGHT_WEEK_DAYS) : '14'), 10);
 const ONLY = (arg('--ufc-id') || '').split(',').map(s => s.trim()).filter(Boolean);
 const BACKEND = path.resolve(__dirname, '../..');
 const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
@@ -123,7 +135,7 @@ async function findWikiUrl(ev) {
 async function wikiRoundsFile(ev) {
   try {
     const { url, why } = await findWikiUrl(ev);
-    if (!url) { console.log(`  ! Wikipedia rounds: ${why} — rounds guessed for ${ev.date} ${ev.name}`); return null; }
+    if (!url) { console.log(`! Wikipedia rounds: ${why} — rounds guessed for ${ev.date} ${ev.name}`); return null; }
     const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; UFCDBBot/1.0)' } });
     if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
     const sentences = require('./wiki-rounds').parseWikiRounds(await res.text());
@@ -131,9 +143,46 @@ async function wikiRoundsFile(ev) {
     fs.writeFileSync(file, JSON.stringify({ url, sentences }, null, 2));
     return file;
   } catch (e) {
-    console.log(`  ! Wikipedia rounds failed (${e.message}) — rounds guessed for ${ev.date} ${ev.name}`);
+    console.log(`! Wikipedia rounds failed (${e.message}) — rounds guessed for ${ev.date} ${ev.name}`);
     return null;
   }
+}
+
+// ── first bout start (ufc.com) ──────────────────────────────────────────────
+let startTimes = null;   // [] after a failed fetch
+async function startTimeFor(ev) {
+  if (!startTimes) {
+    try { startTimes = await require('./ufc-start-times').fetchUfcStartTimes(); }
+    catch (e) { startTimes = []; console.log(`! ufc.com start times unavailable (${e.message}) — picks close at the event's ET date (old rule)`); }
+  }
+  return require('./ufc-start-times').matchStartTime(ev, startTimes);
+}
+const fmtEt = iso => new Date(iso).toLocaleString('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' ET';
+
+// Writes events.first_bout_at; returns a status line.
+async function storeFirstBout(eventId, iso) {
+  const supabase = require('../db/client');
+  const { data, error } = await supabase.from('events').select('first_bout_at').eq('id', eventId).single();
+  if (error && error.code === '42703') return '! events.first_bout_at missing — run migration 2026-12-18-late-replacements.sql';
+  if (error) return `! first_bout_at not stored: ${error.message}`;
+  if (data.first_bout_at && Date.parse(data.first_bout_at) === Date.parse(iso)) return `first bout ${fmtEt(iso)} (unchanged)`;
+  const { error: ue } = await supabase.from('events').update({ first_bout_at: iso }).eq('id', eventId);
+  return ue ? `! first_bout_at not stored: ${ue.message}` : `first bout ${fmtEt(iso)} (stored${data.first_bout_at ? `, was ${fmtEt(data.first_bout_at)}` : ''})`;
+}
+
+// Fight week: bouts on the ufcstats card but not on Wikipedia's, and the reverse (by surnames).
+async function compareWithWikipedia(ev, cardPairs) {
+  const surname = n => (n || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\b(jr|sr|ii|iii)\b\.?/g, '').trim().split(/[^a-z0-9]+/).filter(Boolean).pop() || '';
+  const key = ([a, b]) => [surname(a), surname(b)].sort().join('|');
+  const { url } = await findWikiUrl(ev);
+  if (!url) return [];
+  const wiki = await require('./fix-bout-order').fetchWikiFightOrder(url);
+  if (!wiki.length) return [];
+  const u = new Set(cardPairs.map(key)), w = new Set(wiki.map(b => key([b.f1, b.f2])));
+  return [
+    ...cardPairs.filter(p => !w.has(key(p))).map(p => `ufcstats only: ${p[0]} vs ${p[1]}`),
+    ...wiki.filter(b => !u.has(key([b.f1, b.f2]))).map(b => `Wikipedia only: ${b.f1} vs ${b.f2}`),
+  ];
 }
 
 // ── backfill-event.js wrapper ───────────────────────────────────────────────
@@ -189,7 +238,7 @@ async function main() {
   if (!FORCE_WIKI) {
     try {
       const listing = await fetchUfcstatsUpcoming();
-      events = ONLY.length ? listing.filter(e => ONLY.includes(e.id)) : listing.filter(e => e.date > today && e.date <= until);
+      events = ONLY.length ? listing.filter(e => ONLY.includes(e.id)) : listing.filter(e => e.date >= today && e.date <= until);
       const missing = ONLY.filter(id => !listing.some(e => e.id === id));
       if (missing.length) { console.log(`✗ not in the ufcstats upcoming listing: ${missing.join(', ')}`); failed = true; }
     } catch (e) {
@@ -202,10 +251,17 @@ async function main() {
     console.log(`source: Wikipedia — ${events.length} events (fighters are matched only, never created; no title flags)`);
   }
   events.sort((a, b) => a.date.localeCompare(b.date));
-  console.log(`${events.length} event(s)${ONLY.length ? '' : ` dated after ${today} .. ${until}`}: ${events.map(e => `${e.date} ${e.name}`).join(' | ') || 'none'}`);
+  console.log(`${events.length} event(s)${ONLY.length ? '' : ` dated ${today} .. ${until}`}${FIGHT_WEEK ? ' (fight week)' : ''}: ${events.map(e => `${e.date} ${e.name}`).join(' | ') || 'none'}`);
 
   for (const ev of events) {
+    ev.start = await startTimeFor(ev);
+    // Fight day: only while the first bout is still ahead (same rule as the pick cutoff).
+    if (ev.date === today && !(ev.start && Date.now() < Date.parse(ev.start.firstBoutAt))) {
+      console.log(`\n■ ${ev.date} ${ev.name}: fight day, ${ev.start ? `first bout started ${fmtEt(ev.start.firstBoutAt)}` : 'no start time'} — not synced`);
+      continue;
+    }
     console.log(`\n■ ${ev.date} ${ev.name}${ev.id ? ` [${ev.id}]` : ' [wikipedia]'}`);
+    if (!ev.start && startTimes.length) console.log(`! no ufc.com start time matched ${ev.date} ${ev.name} — picks close at the event's ET date`);
     ev.roundsFile = await wikiRoundsFile(ev);
     const dry = backfill(ev, false);
     const reasons = uncleanReasons(dry);
@@ -215,7 +271,11 @@ async function main() {
       console.log(`  ✗ NOT CLEAN — skipped: ${reasons.join('; ')}`);
       continue;
     }
-    if (!APPLY) { console.log('  ✓ clean (dry run)'); continue; }
+    if (FIGHT_WEEK && dry.s && dry.s.cardPairs) {
+      try { (await compareWithWikipedia(ev, dry.s.cardPairs)).forEach(d => console.log(`! card differs from Wikipedia — ${ev.date} ${ev.name}: ${d}`)); }
+      catch (e) { console.log(`! Wikipedia card check failed for ${ev.date} ${ev.name} (${e.message})`); }
+    }
+    if (!APPLY) { console.log(`  ✓ clean (dry run)${ev.start ? `; first bout ${fmtEt(ev.start.firstBoutAt)}` : ''}`); continue; }
 
     const app = backfill(ev, true, dry.s);
     const a = app.s;
@@ -226,6 +286,7 @@ async function main() {
     }
     console.log(`  ✓ card synced: ${a.finalCount}/${a.sourceCount} bouts, null card_position: ${bos(a.nullCardPosition)}`);
     if (a.finalCount !== a.sourceCount) failed = true;
+    if (ev.start) { const st = await storeFirstBout(a.eventId, ev.start.firstBoutAt); console.log(st.startsWith('!') ? st : `  ${st}`); }
 
     // Every card fighter without a sherdog_id (debutants created above, and older
     // rows that were never linked). A miss is a warning, not a failure: the card
@@ -252,6 +313,10 @@ async function main() {
     const ok = r.status === 0 && m && m[4] === '0';
     if (!ok) failed = true;
     console.log(`  ${ok ? '✓' : '✗'} predictions: ${m ? `${m[1]} logged, ${m[2]} already logged/skipped, ${m[3]} voided, ${m[4]} errors` : `exit ${r.status}`}`);
+    // Late-replacement picks (read by cron-run.js for the Discord summary) and failures of the check.
+    r.out.split('\n').map(l => l.match(/^\s*logged (bo\s*\d+ .+?):.*\[late replacement: (.+)\]/)).filter(Boolean)
+      .forEach(m2 => console.log(`  late replacement pick: ${m2[1]} — ${m2[2]}`));
+    r.out.split('\n').filter(l => /! late replacements: .*failed/.test(l)).forEach(l => console.log(`! ${l.trim().replace(/^! /, '')}`));
   }
 }
 

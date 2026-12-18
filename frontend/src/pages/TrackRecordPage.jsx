@@ -95,6 +95,17 @@ function pickPredictUrl(p) {
   return `/predict?${q}`;
 }
 
+// Late-replacement picks were made with the model's short-notice features set.
+export function LateBadge({ lr }) {
+  const days = lr.notice_days != null ? `${lr.notice_days} day${lr.notice_days === 1 ? '' : 's'}` : 'notice unknown';
+  return (
+    <span title={`${lr.name || 'A fighter'} stepped in late; the pick used ${days} of notice (${lr.source === 'wikipedia' ? 'per Wikipedia' : 'from the card change'}).`}
+          className="ml-2 text-[10px] tracking-widest text-orange-300/80 border border-orange-300/30 rounded px-1.5 py-0.5 whitespace-nowrap">
+      LATE REPLACEMENT · {days.toUpperCase()}
+    </span>
+  );
+}
+
 function PickRow({ p }) {
   const navigate = useNavigate();
   const url = pickPredictUrl(p);
@@ -117,6 +128,7 @@ function PickRow({ p }) {
         <span className="text-white/30"> vs </span>
         <FighterName f={p.fighter2} picked={p.pick.id === p.fighter2.id} />
         {p.is_title_fight && <span className="ml-2 text-[10px] text-gold tracking-widest">TITLE</span>}
+        {p.late_replacement && <LateBadge lr={p.late_replacement} />}
         <div className="text-xs text-white/40 mt-0.5">
           Pick: <span className="text-white/70">{p.pick.name}</span> {p.pick.win_pct.toFixed(1)}% · {p.pick.method} · {p.scheduled_rounds} rds
         </div>
@@ -175,6 +187,14 @@ export default function TrackRecordPage() {
             <Tile label="Logged" value={s.counts.logged}
                   sub={`${s.counts.pending} pending · ${s.counts.void} void · model ${s.model_versions.join(', ')}`} />
           </div>
+          {s.late_replacements?.n > 0 && (
+            <p className="text-xs text-white/40 mt-3">
+              <span className="text-orange-300/80">Late-replacement picks</span> (made with the short-notice inputs):{' '}
+              {s.late_replacements.correct}–{s.late_replacements.scored - s.late_replacements.correct}
+              {s.late_replacements.tossups ? ` + ${s.late_replacements.tossups} toss-up${s.late_replacements.tossups === 1 ? '' : 's'}` : ''}
+              {' '}· log loss {num(s.late_replacements.log_loss)} · n = {s.late_replacements.n}
+            </p>
+          )}
           {o.n < 100 && (
             <p className="text-xs text-white/40 mt-3">
               Only {o.n} graded pick{o.n === 1 ? '' : 's'} so far — small samples swing a lot; read the n beside every number.

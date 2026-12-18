@@ -45,6 +45,14 @@ function metrics(rows) {
   };
 }
 
+// Late-replacement context the pick was made with (columns from migration
+// 2026-12-18-late-replacements.sql; absent on older rows = an original booking).
+function lateReplacement(r) {
+  if (!r.replacement_fighter_id) return null;
+  const name = r.replacement_fighter_id === r.fighter1_id ? r.fighter1_name : r.replacement_fighter_id === r.fighter2_id ? r.fighter2_name : null;
+  return { fighter_id: r.replacement_fighter_id, name, notice_days: r.notice_days, source: r.notice_source };
+}
+
 async function weightClassSlugs() {
   const { data, error } = await supabase.from('weight_classes').select('id, slug');
   if (error) throw error;
@@ -82,6 +90,7 @@ router.get('/pick/:id', async (req, res, next) => {
       status: r.outcome === 'graded' ? (r.correct ? 'hit' : 'miss') : r.outcome === 'void' ? 'void' : 'pending',
       void_reason: r.void_reason,
       note: PICK_NOTES[r.id] || null,
+      late_replacement: lateReplacement(r),
       result: r.outcome ? {
         winner_name: nameOf(r.actual_winner_id), result: r.actual_result,
         method: r.actual_method, round: r.actual_round, time: r.actual_time,
@@ -138,6 +147,7 @@ router.get('/', async (req, res, next) => {
         pending: rows.filter(r => !r.outcome).length,
       },
       model_versions: [...new Set(rows.map(r => r.model_version))],
+      late_replacements: metrics(graded.filter(r => r.replacement_fighter_id)),
       tossup_pct: TOSSUP_PCT,
     };
 
@@ -165,6 +175,7 @@ router.get('/', async (req, res, next) => {
         status: r.outcome === 'graded' ? (r.correct ? 'hit' : 'miss') : r.outcome === 'void' ? 'void' : 'pending',
         void_reason: r.void_reason,
         note: PICK_NOTES[r.id] || null,
+        late_replacement: lateReplacement(r),
         result: r.outcome ? {
           winner_name: r.actual_winner_id ? (r.actual_winner_id === r.fighter1_id ? r.fighter1_name : r.fighter2_name) : null,
           result: r.actual_result, method: r.actual_method, round: r.actual_round, time: r.actual_time,

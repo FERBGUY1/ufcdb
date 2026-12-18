@@ -244,6 +244,12 @@ function LoggedPickBanner({ pick, rounds, weightClass, modelVersion }) {
       </div>
       <div className="text-xs text-white/50 mt-1">Result: {outcome}</div>
       {pick.note && <div className="text-[11px] italic text-white/40 mt-1">Note: {pick.note}</div>}
+      {pick.late_replacement && (
+        <div className="text-[11px] text-orange-300/80 mt-1">
+          Late replacement: {pick.late_replacement.name} stepped in on {pick.late_replacement.notice_days != null ? `${pick.late_replacement.notice_days} days'` : 'unknown'} notice
+          ({pick.late_replacement.source === 'wikipedia' ? 'per Wikipedia' : 'from the card change'}). The logged pick used those short-notice inputs; the re-run below assumes a full camp.
+        </div>
+      )}
       <div className="mt-3 pt-3 border-t border-white/[0.06] text-[11px] text-white/50 leading-relaxed">
         <span className="text-white/80 font-medium">The analysis below is today's model{modelVersion ? ` (${modelVersion})` : ''}</span>, re-run now — not the logged pick, which never changes.
         {past && <> Today's numbers may include data from after this {pick.status === 'void' && pick.void_reason === 'cancelled' ? 'bout\'s scheduled date' : 'fight, including its result'}.</>}

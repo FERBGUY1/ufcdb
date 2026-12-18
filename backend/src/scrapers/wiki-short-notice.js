@@ -88,15 +88,18 @@ async function fetchWikiEventList() {
   return events;
 }
 
-async function fetchWikitext(title) {
+// fresh: true bypasses the cache both ways (log-predictions.js reads pages of events that
+// have not happened yet; caching those would hand the weekly run pre-event prose).
+async function fetchWikitext(title, { fresh = false } = {}) {
   const file = path.join(CACHE, title.replace(/[^A-Za-z0-9._-]/g, '_') + '.json');
-  if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8')).wikitext;
+  if (!fresh && fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8')).wikitext;
   let data;
   for (let attempt = 0; ; attempt++) {
     try { ({ data } = await http.get(`${WIKI}/w/api.php`, { params: { action: 'parse', page: title, prop: 'wikitext', format: 'json', formatversion: 2, redirects: 1 } })); break; }
     catch (e) { if (e.response?.status === 429 && attempt < 4) { await sleep(15000 * (attempt + 1)); continue; } throw e; }
   }
   const wikitext = data?.parse?.wikitext ?? null;
+  if (fresh) return wikitext;
   fs.mkdirSync(CACHE, { recursive: true });
   fs.writeFileSync(file, JSON.stringify({ title, wikitext }));
   await sleep(1500);
@@ -165,7 +168,7 @@ function extractReplacements(sentences, eventDate) {
 }
 
 // ── Main ──────────────────────────────────────────────────────────────────
-(async () => {
+async function main() {
   const [events, fights, fighters] = await Promise.all([
     loadAll('events', 'id, name, date'), loadAll('fights', 'id, event_id, fighter1_id, fighter2_id, result'), loadAll('fighters', 'id, first_name, last_name'),
   ]);
@@ -181,8 +184,11 @@ function extractReplacements(sentences, eventDate) {
   const dbEvents = events.filter(e => e.date >= `${SINCE}-01-01` && e.date <= new Date().toISOString().slice(0, 10) && fightsByEvent.has(e.id)).sort((a, b) => a.date.localeCompare(b.date));
   const targets = LIMIT ? dbEvents.slice(-LIMIT) : dbEvents;
 
-  const prevRows = REPARSE ? [] : await loadAll('fight_replacements', 'fight_id, fighter_id, days, cue, sentence');
-  const result = { events: { candidates: targets.length, mapped: 0, parsed: 0, unmapped: [], noBackground: [] }, fights: Object.fromEntries(prevRows.map(r => [r.fight_id, { fighterId: r.fighter_id, days: r.days, cue: r.cue, sentence: r.sentence }])) };
+  // 'detected' rows (log-predictions.js saw the card change before Wikipedia said anything)
+  // are kept across --reparse and give way to any Wikipedia record for the same fight.
+  const allPrev = await loadAll('fight_replacements', 'fight_id, fighter_id, days, cue, sentence, source');
+  const prevRows = REPARSE ? allPrev.filter(r => r.source === 'detected') : allPrev;
+  const result = { events: { candidates: targets.length, mapped: 0, parsed: 0, unmapped: [], noBackground: [] }, fights: Object.fromEntries(prevRows.map(r => [r.fight_id, { fighterId: r.fighter_id, days: r.days, cue: r.cue, sentence: r.sentence, source: r.source }])) };
   const touched = new Set(); // fights (re)parsed this run: their rows are rewritten
   const stats = { mentions: 0, matched: 0, unmatchedNames: [], cue: {} };
 
@@ -223,7 +229,7 @@ function extractReplacements(sentences, eventDate) {
       stats.cue[r.cue] = (stats.cue[r.cue] || 0) + 1;
       const existing = result.fights[h.fightId];
       // keep the more informative record for a fight already recorded
-      if (!existing || (existing.days == null && r.days != null)) { result.fights[h.fightId] = { fighterId: h.id, days: r.days, cue: r.cue, sentence: r.sentence }; touched.add(h.fightId); }
+      if (!existing || existing.source === 'detected' || (existing.days == null && r.days != null)) { result.fights[h.fightId] = { fighterId: h.id, days: r.days, cue: r.cue, sentence: r.sentence, source: 'wikipedia' }; touched.add(h.fightId); }
     }
     if (LIMIT) console.log(`${ev.date} ${ev.name}: ${sentences.length} sentences, ${extractReplacements(sentences, ev.date).length} replacement mentions`);
   }
@@ -244,4 +250,8 @@ function extractReplacements(sentences, eventDate) {
   }
   console.log(`fight_replacements: ${written} rows upserted, ${errors} batch errors, ${Object.keys(result.fights).length} on file`);
   if (errors) process.exitCode = 1;
-})();
+}
+
+module.exports = { fetchWikiEventList, fetchWikitext, backgroundSentences, extractReplacements, noticeDays };
+
+if (require.main === module) main().catch(e => { console.error('Fatal:', e.message); process.exit(1); });

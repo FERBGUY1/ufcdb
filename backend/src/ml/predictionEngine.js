@@ -754,7 +754,10 @@ async function generatePrediction(fighter1Id, fighter2Id, weightClassId, opts = 
     snap2Spec = resolveSnapshot(f2, snapSpec.f2, snapGlicko, tls.get(fighter2Id) || []);
   }
   const isFantasy = !!(snap1Spec?.cutoff || snap2Spec?.cutoff);
-  const noCache = !!opts.skipCache || snapRequested;
+  // Late replacement (opts.notice = { fighterId, days }, log-predictions.js only): the
+  // replacement / notice_days features get real values instead of a full camp, so the
+  // result is never read from or written to the cache.
+  const noCache = !!opts.skipCache || snapRequested || !!opts.notice;
 
   // Natural divisions: full career, or as of each snapshot date.
   let naturalIds = null;
@@ -827,6 +830,19 @@ async function generatePrediction(fighter1Id, fighter2Id, weightClassId, opts = 
   const glickoSrc = isFantasy ? snapGlicko : glicko;
   const vals1 = sideFeatures(tl1Full, f1, snap1Spec?.asOf || today, snap1Spec?.cutoff || null, CFG, PRIORS, elo, bout, limitByWc, glickoSrc);
   const vals2 = sideFeatures(tl2Full, f2, snap2Spec?.asOf || today, snap2Spec?.cutoff || null, CFG, PRIORS, elo, bout, limitByWc, glickoSrc);
+
+  // Late replacement: both sides get the values training gives a replacement bout
+  // (trainModel.noticeFor: the replacement 1 / min(days, 60), unknown timing = 21; the
+  // other side 0 / 60). Without opts.notice both stay null -> diff 0 (a full camp).
+  let notice = null;
+  if (opts.notice && [fighter1Id, fighter2Id].includes(opts.notice.fighterId) && !isFantasy) {
+    const { noticeFor } = require('./trainModel');
+    for (const [v, id] of [[vals1, fighter1Id], [vals2, fighter2Id]]) {
+      const n = noticeFor(opts.notice, id);
+      v.replacement = n.replacement; v.notice_days = n.days;
+    }
+    notice = { fighter_id: opts.notice.fighterId, days_used: (opts.notice.fighterId === fighter1Id ? vals1 : vals2).notice_days, days_stated: opts.notice.days ?? null };
+  }
 
   // Fantasy adjustments on the feature values (nothing here runs for a current matchup):
   //   1. snapshot layoff = the fighter's typical gap between bouts (a normal camp);
@@ -1043,7 +1059,7 @@ async function generatePrediction(fighter1Id, fighter2Id, weightClassId, opts = 
       .upsert(prediction, { onConflict: 'fighter1_id,fighter2_id,weight_class_id,scheduled_rounds' });
   }
 
-  return attachStyleMatchup({ ...prediction, fantasy, fighter1: f1, fighter2: f2, weight_class_context: weightClassContext,
+  return attachStyleMatchup({ ...prediction, fantasy, notice, fighter1: f1, fighter2: f2, weight_class_context: weightClassContext,
     style_profiles: { fighter1: styleProfile(snap1), fighter2: styleProfile(snap2) } });
 }
 

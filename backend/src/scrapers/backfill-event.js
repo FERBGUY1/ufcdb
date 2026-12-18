@@ -307,6 +307,7 @@ async function main() {
   if (!card.length) { console.error('ABORT: event page has no fight rows.'); process.exit(1); }
   summary.event = { name: src.name, date: src.date, location: src.location };
   summary.sourceCount = card.length;
+  summary.cardPairs = card.map(r => r.fighters.map(f => f.name));
   // ufcstats puts the belt icon on TUF / Road to UFC tournament finals too, so a belt
   // only counts once the bout page title reads "UFC ... Title Bout" (no "Tournament").
   // Interim belts are reported separately: this script sets is_title_fight only.
