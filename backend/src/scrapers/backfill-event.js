@@ -50,9 +50,13 @@
  *   --upcoming      sync a SCHEDULED card (upcoming-cards.js): the event is read from
  *                   the ufcstats upcoming listing; kept rows get weight class, title
  *                   flags and time_format synced to the source (5 rounds for bo0 and
- *                   title bouts, else 3); a kept row that already carries a result
+ *                   title bouts, else 3, unless --wiki-rounds says otherwise); a kept row that already carries a result
  *                   aborts; phases 6 and 8 are skipped (no results, no is_complete),
  *                   phase 7 (fix-bout-order.js for card_position) still runs.
+ *   --wiki-rounds PATH  with --upcoming: JSON { url, sentences: [{ rounds, text }] } from
+ *                   wiki-rounds.parseWikiRounds (written by upcoming-cards.js). A bout whose
+ *                   two surnames appear in a sentence naming 3 or 5 rounds gets that
+ *                   time_format; the rest keep the guess.
  *   --source-json PATH  with --upcoming: read the event + card from this file instead of
  *                   ufcstats (the Wikipedia fallback in upcoming-cards.js). Fighters
  *                   carry no ufcstats id, so they resolve by unique exact name (or a
@@ -90,8 +94,14 @@ const INTERIM_BOS = (() => {
 const UPCOMING = process.argv.includes('--upcoming');
 const SOURCE_JSON = (() => { const i = process.argv.indexOf('--source-json'); return i > -1 ? process.argv[i + 1] : null; })();
 const isTitleBo = i => TITLE_BOS.includes(i) || INTERIM_BOS.includes(i);
-// ufcstats does not list scheduled rounds; every UFC main event and title bout is 5.
-const timeFormatFor = i => (i === 0 || isTitleBo(i) ? '5 Rnd (5-5-5-5-5)' : '3 Rnd (5-5-5)');
+// ufcstats does not list scheduled rounds. With --wiki-rounds, a bout Wikipedia's
+// prose names as three- or five-round takes that count; every other bout falls back to
+// the guess: 5 for the main event and title bouts, else 3.
+const WIKI_ROUNDS_PATH = (() => { const i = process.argv.indexOf('--wiki-rounds'); return i > -1 ? process.argv[i + 1] : null; })();
+const WIKI_ROUNDS = new Map();   // bout index -> 3 | 5, filled once the card is read
+const guessRounds = i => (i === 0 || isTitleBo(i) ? 5 : 3);
+const fmtRounds = n => (n === 5 ? '5 Rnd (5-5-5-5-5)' : '3 Rnd (5-5-5)');
+const timeFormatFor = i => fmtRounds(WIKI_ROUNDS.has(i) ? WIKI_ROUNDS.get(i) : guessRounds(i));
 
 if (SOURCE_JSON ? (!UPCOMING || UFCID) : (!UFCID || !/^[0-9a-f]{16}$/.test(UFCID)) || NEW_FIGHTERS.some(id => !/^[0-9a-f]{16}$/.test(id))) {
   console.error('Usage: backfill-event.js --ufc-id <16-hex ufcstats event id> [--apply] [--new-fighter <16-hex fighter id>,...]');
@@ -320,6 +330,19 @@ async function main() {
   // the dry run shows title bouts losing their flag.
   if (UPCOMING && !process.argv.includes('--title')) TITLE_BOS.push(...summary.titleBouts);
   if (UPCOMING && !process.argv.includes('--interim')) INTERIM_BOS.push(...summary.interimBouts);
+  // Scheduled rounds from Wikipedia (upcoming-cards.js writes the file; see wiki-rounds.js).
+  summary.wikiRounds = [];
+  if (UPCOMING && WIKI_ROUNDS_PATH) {
+    const { sentences = [], url = '' } = JSON.parse(require('fs').readFileSync(WIKI_ROUNDS_PATH, 'utf8'));
+    const { byBout, notes } = require('./wiki-rounds').matchWikiRounds(card, sentences);
+    for (const [i, n] of [...byBout].sort((a, b) => a[0] - b[0])) {
+      WIKI_ROUNDS.set(i, n);
+      const guess = guessRounds(i);
+      summary.wikiRounds.push(`bo${i} ${n} rounds (Wikipedia${n !== guess ? `; guess was ${guess}` : ''})`);
+    }
+    notes.forEach(n => summary.wikiRounds.push(`! ${n}`));
+    console.log(`  Wikipedia rounds (${url || WIKI_ROUNDS_PATH}): ${summary.wikiRounds.join(' | ') || 'none stated — guess for every bout'}`);
+  }
   const unusedNew = NEW_FIGHTERS.filter(id => !card.some(r => r.fighters.some(f => f.ufcId === id)));
   if (unusedNew.length) { console.error(`ABORT: --new-fighter id(s) not on this card: ${unusedNew.join(', ')}`); process.exit(1); }
 

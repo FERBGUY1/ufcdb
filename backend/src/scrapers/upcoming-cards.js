@@ -19,6 +19,12 @@
  *      in Discord, not a failure), then log-predictions.js --void-missing (locks the
  *      first pick per bout; picks whose matchup left the card are voided).
  *
+ * Scheduled rounds: ufcstats lists none, so each event's Wikipedia page is read
+ * (wiki-rounds.js) and passed as backfill-event.js --wiki-rounds; a bout named in
+ * the prose as a three- or five-round bout gets that count, every other bout keeps
+ * the guess (5 for bo0 / title bouts, else 3). A missing page or failed fetch is a
+ * "!" warning and the whole card falls back to the guess.
+ *
  * Source: the ufcstats upcoming listing. If it cannot be fetched (or --wiki),
  * Wikipedia's List of UFC events + event pages are used instead. That path
  * never creates fighters (no ufcstats identity to check against) and sets no
@@ -96,9 +102,38 @@ async function wikiSources(from, to) {
       source: 'wikipedia ' + e.wikiUrl, name: e.name, date: e.date, location: '',
       card: bouts.map(b => ({ fightId: null, fighters: [{ name: b.f1, ufcId: null }, { name: b.f2, ufcId: null }], title: false, flags: [], wc: b.wc || '' })),
     }, null, 2));
-    out.push({ id: null, name: e.name, date: e.date, sourceFile: file, bouts: bouts.length });
+    out.push({ id: null, name: e.name, date: e.date, sourceFile: file, bouts: bouts.length, wikiUrl: e.wikiUrl });
   }
   return out;
+}
+
+// ── scheduled rounds from Wikipedia ─────────────────────────────────────────
+let wikiList = null;
+const normName = s => (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+async function findWikiUrl(ev) {
+  if (ev.wikiUrl) return { url: ev.wikiUrl };
+  if (!wikiList) wikiList = await require('./fix-bout-order').fetchWikiEventList();
+  const same = wikiList.filter(e => e.date === ev.date);
+  if (same.length === 1) return { url: same[0].wikiUrl };
+  const byName = same.filter(e => normName(e.name) === normName(ev.name));
+  if (byName.length === 1) return { url: byName[0].wikiUrl };
+  return { why: same.length ? `${same.length} Wikipedia events on ${ev.date}, none named "${ev.name}"` : `no Wikipedia event dated ${ev.date}` };
+}
+// Writes the --wiki-rounds file for one event; returns its path, or null (guess only).
+async function wikiRoundsFile(ev) {
+  try {
+    const { url, why } = await findWikiUrl(ev);
+    if (!url) { console.log(`  ! Wikipedia rounds: ${why} — rounds guessed for ${ev.date} ${ev.name}`); return null; }
+    const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; UFCDBBot/1.0)' } });
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+    const sentences = require('./wiki-rounds').parseWikiRounds(await res.text());
+    const file = path.join(os.tmpdir(), `ufcdb-upcoming-rounds-${ev.id || ev.date}-${STAMP}.json`);
+    fs.writeFileSync(file, JSON.stringify({ url, sentences }, null, 2));
+    return file;
+  } catch (e) {
+    console.log(`  ! Wikipedia rounds failed (${e.message}) — rounds guessed for ${ev.date} ${ev.name}`);
+    return null;
+  }
 }
 
 // ── backfill-event.js wrapper ───────────────────────────────────────────────
@@ -108,6 +143,7 @@ function backfill(ev, apply, d) {
   const args = ['src/scrapers/backfill-event.js', '--upcoming', '--summary-json', sumPath];
   if (ev.sourceFile) args.push('--source-json', ev.sourceFile); else args.push('--ufc-id', ev.id);
   if (apply) args.push('--apply');
+  if (ev.roundsFile) args.push('--wiki-rounds', ev.roundsFile);
   if (d && d.titleBouts.length) args.push('--title', d.titleBouts.join(','));
   if (d && (d.interimBouts || []).length) args.push('--interim', d.interimBouts.join(','));
   const { status } = run(args);
@@ -133,6 +169,7 @@ function planText(d) {
     `${d.sourceCount} bouts: ${d.matched} already in DB, ${(d.inserts || []).length} new, ${d.stale.length} leaving the card`,
     `title ${bos(d.titleBouts)}, interim ${bos(d.interimBouts)}`,
   ];
+  if (d.wikiRounds) lines.push(`rounds: ${d.wikiRounds.length ? d.wikiRounds.join(' | ') : 'Wikipedia names none — guess for every bout'}`);
   (d.inserts || []).forEach(x => lines.push(`  + ${x}`));
   d.stale.forEach(x => lines.push(`  - ${x}`));
   (d.syncUpdates || []).forEach(x => lines.push(`  ~ ${x}`));
@@ -169,6 +206,7 @@ async function main() {
 
   for (const ev of events) {
     console.log(`\n■ ${ev.date} ${ev.name}${ev.id ? ` [${ev.id}]` : ' [wikipedia]'}`);
+    ev.roundsFile = await wikiRoundsFile(ev);
     const dry = backfill(ev, false);
     const reasons = uncleanReasons(dry);
     if (dry.s && dry.s.ok) planText(dry.s).forEach(l => console.log(`  ${l}`));

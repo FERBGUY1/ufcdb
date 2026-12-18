@@ -85,13 +85,14 @@ Run `fix-fighter-records.js` after any bulk fight insert/delete to resync UFC re
 - Railway service config is set with `railway api` (`serviceInstanceUpdate`, one field per call); `railway environment edit --service-config` reported "No changes to apply"
 
 ### `src/scrapers/backfill-event.js` — Single-event backfill from ufcstats
-- **Flags**: `--ufc-id ID` · `--apply` · `--title "0,3"` · `--new-fighter ID[,ID]` (create a verified same-name namesake; slug gets `-2`, `-3`, ...) · `--summary-json PATH` · `--skip-results` · `--interim "1"` · `--upcoming` (scheduled card: syncs kept bouts' weight class / title flags / `time_format`, 5 rounds for bo0 and title bouts; no results, no is_complete) · `--source-json PATH` (with --upcoming; Wikipedia card, fighters matched by name only, never created)
+- **Flags**: `--ufc-id ID` · `--apply` · `--title "0,3"` · `--new-fighter ID[,ID]` (create a verified same-name namesake; slug gets `-2`, `-3`, ...) · `--summary-json PATH` · `--skip-results` · `--interim "1"` · `--upcoming` (scheduled card: syncs kept bouts' weight class / title flags / `time_format`, 5 rounds for bo0 and title bouts unless `--wiki-rounds PATH` says otherwise; no results, no is_complete) · `--source-json PATH` (with --upcoming; Wikipedia card, fighters matched by name only, never created)
 - ufcstats shows belt icons on TUF / Road to UFC tournament finals too; the dry run reads each belt bout's page title and only counts "UFC … Title Bout"
 - Completed cards also take ufcstats' weight class for kept rows ("kept-row sync" in the plan) — a missed weight after the last upcoming sync becomes Catch Weight; an unrecognised class keeps the DB value. Title flags on completed cards are still only ever raised
 
 ### `src/scrapers/upcoming-cards.js` — Scheduled cards + prediction log (manual)
 - **Source**: ufcstats upcoming listing; Wikipedia (List of UFC events + event pages) if ufcstats fails or `--wiki`
 - **Per event**: `backfill-event.js --upcoming` dry run → apply only if clean (same rules as weekly: no abort/conflict/VARIANT/suspect create, count matches) → `sherdog-pro-records.js --ids` for every card fighter without a `sherdog_id` (a miss is a `!` warning, not a failure) → `log-predictions.js --void-missing`
+- **Scheduled rounds**: ufcstats lists none for upcoming bouts, so each event's Wikipedia page is parsed by `wiki-rounds.js` (Background sentences naming a "five-round" / "three-round" bout; both surnames must be in the sentence and match exactly one card bout) and passed as `--wiki-rounds`; other bouts keep the guess (bo0 / title → 5, else 3). Page found by date, then by exact name. No page / fetch failure → `!` warning, guess for the whole card. Checked on 27 cards Jun–Dec 2026 (328 bouts): guess wrong 3× (Tsarukyan–Ruffy, Machado Garry–Amosov, Pereira–Pavlovich, all non-title 5-round co-mains), Wikipedia path 0×
 - **Flags**: `--apply` · `--days N` (default 14) · `--ufc-id ID[,ID]` · `--wiki` · `--no-log`
 - Re-run whenever a card changes: new bouts are inserted and logged, bouts that left are deleted and their picks voided, locked picks are untouched
 
